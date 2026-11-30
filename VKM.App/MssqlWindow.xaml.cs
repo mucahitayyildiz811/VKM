@@ -492,6 +492,38 @@ namespace VKM.App
             finally { SetBusy(false); FixBakBtn.IsEnabled = true; }
         }
 
+        // ── LOGO (Tiger/GO): kurtarılmış .bak'ta bir firmanın prosedür/view/fonksiyonları eksikse,
+        //    DOLU firmadan klonlayıp tamamlar → yeni _tamamlandi.bak (SQL/SSMS bilgisi gerekmez, tek tık)
+        private async void LogoFill_Click(object sender, RoutedEventArgs e)
+        {
+            var d = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "LOGO kurtarılmış .bak (bir firmanın nesneleri eksik olan)",
+                Filter = "SQL yedek (*.bak)|*.bak"
+            };
+            if (_outDir != null && Directory.Exists(_outDir)) d.InitialDirectory = _outDir;
+            if (d.ShowDialog() != true) return;
+            string inBak = d.FileName;
+            string outBak = Path.Combine(Path.GetDirectoryName(inBak) ?? ".", Path.GetFileNameWithoutExtension(inBak) + "_tamamlandi.bak");
+
+            SetBusy(true); LogoBtn.IsEnabled = false;
+            LogText.Text = "";
+            Log("══════ LOGO — EKSİK FİRMA NESNELERİNİ TAMAMLA ══════");
+            Log("Girdi : " + inBak);
+            Log("Çıktı : " + outBak);
+            Log("(Dolu firmanın saklı yordam/view/fonksiyonları, eksik firmaya kopyalanır. Tablolara/veriye dokunulmaz.)");
+            try
+            {
+                bool r = await Task.Run(() => LogoFix.Complete(inBak, outBak, Log, out _));
+                MessageBox.Show(r ? "Tamamlandı → " + Path.GetFileName(outBak) +
+                                    "\n\nBunu '🖥 Müşteride Geri Yükle' ile kur, sonra LOGO'da firmayı aç.\nEksik view'ler varsa LOGO 'firma güncelleme'de kendi üretir."
+                                  : "Tamamlanamadı — ayrıntı logda.",
+                                "LOGO Firma Tamamla", MessageBoxButton.OK, r ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+            catch (Exception ex) { Log("✗ " + ex.Message); }
+            finally { SetBusy(false); LogoBtn.IsEnabled = true; }
+        }
+
         private async void Excel_Click(object sender, RoutedEventArgs e)
         {
             var d = new Microsoft.Win32.OpenFileDialog
