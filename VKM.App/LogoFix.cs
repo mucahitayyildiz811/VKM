@@ -46,6 +46,9 @@ namespace VKM.App
                     log("x " + err); return false;
                 }
 
+                // cikti .bak'in ic DB adini duzgun tut (LOGO'nun bekledigi ad) -> orijinal adindan al (VKM_LogoFix_xxx kalmasin)
+                try { string hn = HeaderDbName(inBak); if (!string.IsNullOrWhiteSpace(hn)) db = SafeDbName(hn); } catch { }
+
                 // --- 1) .bak -> gecici DB'ye restore ---
                 log("1) .bak gecici veritabanina yukleniyor...");
                 DropDb(db);
@@ -94,14 +97,18 @@ namespace VKM.App
                 }
                 log($"Dolu firma (sablon): {src.Key} ({maxP} prosedur).   Tamamlanacak firma(lar): {string.Join(", ", targets)}");
 
-                // --- 3) her hedef firmayi klonla ---
-                int totalCreated = 0, totalFail = 0;
+                // --- 3) her hedef firmayi tamamla: once KOLONLAR, sonra NESNELER ---
+                int totalCreated = 0, totalFail = 0, totalCols = 0;
                 foreach (var dst in targets)
                 {
                     log($"-- Firma {dst} tamamlaniyor  ({src.Key} -> {dst}) --");
+                    // 3a) TABLO KOLONLARI: eksik kolon -> LOGO 'Invalid column name' verir; view'ler de buna takilir -> once bunu kapat
+                    int cols = CompleteColumns(db, src.Key, dst, log);
+                    totalCols += cols;
+                    // 3b) NESNELER: prosedur / view / fonksiyon klonla (kolonlar tamamlandigi icin view'ler artik olusabilir)
                     var (created, failed) = CloneFirm(db, src.Key, dst, log);
                     totalCreated += created; totalFail += failed;
-                    log($"   firma {dst}: {created} nesne olusturuldu" + (failed > 0 ? $", {failed} basarisiz." : "."));
+                    log($"   firma {dst}: {cols} kolon + {created} nesne tamamlandi" + (failed > 0 ? $", {failed} nesne basarisiz." : "."));
                 }
 
                 // --- 4) duzeltilmis .bak uret ---
@@ -113,8 +120,9 @@ namespace VKM.App
                 DropDb(db);
                 SafeDelDir(work);
                 log("");
-                log($"BITTI -- toplam {totalCreated} nesne eklendi" + (totalFail > 0 ? $"  ({totalFail} basarisiz, yukarida)." : "."));
-                log("Bu .bak'i musteride geri yukle, LOGO'da firmayi ac. Prosedurler geldiginden 'firma guncelleme' tamamlanip kalan view'leri LOGO kendi uretir.");
+                log($"BITTI -- {totalCols} kolon + {totalCreated} nesne eklendi" + (totalFail > 0 ? $"  ({totalFail} nesne basarisiz)." : "."));
+                log("Bu .bak'i musteride geri yukle, LOGO'da firmayi ac. Tablo kolonlari + prosedurler geldiginden 'firma guncelleme' tamamlanmali.");
+                if (totalCols > 0) log("NOT: eklenen kolonlarin VERISI kurtarmada gelmediyse bos (NULL) olur; yapi tamamlandi, LOGO artik 'Invalid column name' vermez.");
                 return true;
             }
             catch (Exception ex)
@@ -244,6 +252,106 @@ namespace VKM.App
             using var r = cmd.ExecuteReader();
             while (r.Read()) files.Add((r["LogicalName"].ToString() ?? "", r["Type"].ToString() ?? ""));
             return files;
+        }
+
+        // Firma dst'nin tablolarinda, dolu firma src'deki ESLESEN tabloda olup dst'de OLMAYAN kolonlari ekler (NULL).
+        // LOGO ayni surumde her firmayi ayni semayla kurar -> src ile dst tablo yapisi birebir ayni olmali.
+        // Eksik kolonun VERISI kurtarmada gelmediyse NULL kalir; ama yapi tamamlanir -> LOGO 'Invalid column name' vermez, view'ler olusur.
+        static int CompleteColumns(string db, string src, string dst, Action<string> log)
+        {
+            var srcTables = ReadTablesCols(db, src);                 // srcTabloAdi -> [(kolon, tipDDL)]
+            // dst firma tablolarinin mevcut kolonlari
+            var dstCols = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            using (var cn = new SqlConnection(ConnStr(db)))
+            {
+                cn.Open();
+                using var cmd = new SqlCommand(
+                    @"SELECT t.name, c.name FROM sys.tables t JOIN sys.columns c ON c.object_id = t.object_id
+                      WHERE t.name LIKE '%\_' + @s + '\_%' ESCAPE '\' OR t.name LIKE '%\_' + @s ESCAPE '\';",
+                    cn) { CommandTimeout = 1200 };
+                cmd.Parameters.AddWithValue("@s", dst);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    string t = r.GetString(0), c = r.GetString(1);
+                    if (!dstCols.TryGetValue(t, out var hs)) { hs = new HashSet<string>(StringComparer.OrdinalIgnoreCase); dstCols[t] = hs; }
+                    hs.Add(c);
+                }
+            }
+
+            int added = 0, tbls = 0, invBefore = -1, invAfter = -1;
+            foreach (var kv in srcTables)
+            {
+                string dstTbl = NewName(kv.Key, src, dst);
+                if (!dstCols.TryGetValue(dstTbl, out var have)) continue;       // dst'de o tablo yoksa atla
+                bool isInv = dstTbl.EndsWith("_01_INVOICE", StringComparison.OrdinalIgnoreCase);
+                if (isInv) invBefore = have.Count;
+                int here = 0;
+                foreach (var (col, ddl) in kv.Value)
+                {
+                    if (have.Contains(col)) continue;
+                    try { Exec(db, $"ALTER TABLE [dbo].[{dstTbl}] ADD [{col}] {ddl} NULL;", 60); added++; here++; have.Add(col); }
+                    catch { }
+                }
+                if (here > 0) tbls++;
+                if (isInv) invAfter = have.Count;
+            }
+            if (invBefore >= 0) log($"   ornek fatura tablosu kolon: {invBefore} -> {invAfter}");
+            log($"   kolon tamamlama: {added} kolon, {tbls} tabloya eklendi.");
+            return added;
+        }
+
+        // Bir firmanin tum tablolari + kolonlari (ad + tam tip DDL)
+        static Dictionary<string, List<(string col, string ddl)>> ReadTablesCols(string db, string firm)
+        {
+            var res = new Dictionary<string, List<(string, string)>>(StringComparer.OrdinalIgnoreCase);
+            using var cn = new SqlConnection(ConnStr(db)); cn.Open();
+            using var cmd = new SqlCommand(
+                @"SELECT t.name, c.name, ty.name, c.max_length, c.precision, c.scale
+                  FROM sys.tables t
+                  JOIN sys.columns c ON c.object_id = t.object_id
+                  JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+                  WHERE t.name LIKE '%\_' + @s + '\_%' ESCAPE '\' OR t.name LIKE '%\_' + @s ESCAPE '\'
+                  ORDER BY t.name, c.column_id;", cn) { CommandTimeout = 1800 };
+            cmd.Parameters.AddWithValue("@s", firm);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                string tbl = r.GetString(0), col = r.GetString(1), typ = r.GetString(2);
+                int maxLen = r.GetInt16(3); int prec = r.GetByte(4), scale = r.GetByte(5);
+                if (!res.TryGetValue(tbl, out var l)) { l = new List<(string, string)>(); res[tbl] = l; }
+                l.Add((col, TypeDdl(typ, maxLen, prec, scale)));
+            }
+            return res;
+        }
+
+        static string TypeDdl(string typ, int maxLen, int prec, int scale)
+        {
+            switch (typ.ToLowerInvariant())
+            {
+                case "nvarchar": case "nchar": return typ + (maxLen == -1 ? "(max)" : "(" + (maxLen / 2) + ")");
+                case "varchar": case "char": case "varbinary": case "binary": return typ + (maxLen == -1 ? "(max)" : "(" + maxLen + ")");
+                case "decimal": case "numeric": return typ + "(" + prec + "," + scale + ")";
+                case "datetime2": case "time": case "datetimeoffset": return typ + "(" + scale + ")";
+                default: return typ;
+            }
+        }
+
+        // .bak'in icindeki orijinal DB adi (RESTORE HEADERONLY)
+        static string HeaderDbName(string bak)
+        {
+            using var cn = new SqlConnection(ConnStr("master")); cn.Open();
+            using var cmd = new SqlCommand($"RESTORE HEADERONLY FROM DISK=N'{Esc(bak)}';", cn) { CommandTimeout = 600 };
+            using var r = cmd.ExecuteReader();
+            return r.Read() ? (r["DatabaseName"]?.ToString() ?? "") : "";
+        }
+
+        static string SafeDbName(string n)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (char ch in (n ?? "").Trim()) sb.Append(char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_');
+            string s = sb.ToString().Trim('_');
+            return s.Length == 0 ? ("VKM_LogoFix_" + Environment.ProcessId) : s;
         }
 
         static void SafeDelDir(string dir) { try { if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true); } catch { } }
