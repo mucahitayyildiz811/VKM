@@ -166,7 +166,8 @@ namespace VKM.App
 
         static (int created, int failed) CloneFirm(string db, string src, string dst, Action<string> log)
         {
-            var items = new List<(string type, string newname, string newdef)>();
+            // kaynak nesneler
+            var raw = new List<(string type, string name, string def)>();
             using (var cn = new SqlConnection(ConnStr(db)))
             {
                 cn.Open();
@@ -181,14 +182,38 @@ namespace VKM.App
                 using var r = cmd.ExecuteReader();
                 while (r.Read())
                 {
-                    if (r.IsDBNull(2)) continue;                 // sifreli (WITH ENCRYPTION) -> govde yok, atla
-                    string type = r.GetString(0).Trim();
-                    string name = r.GetString(1);
+                    if (r.IsDBNull(2)) continue;                 // sifreli -> govde yok
                     string def = r.GetString(2);
                     if (string.IsNullOrWhiteSpace(def)) continue;
-                    items.Add((type, NewName(name, src, dst), NewDef(def, src, dst)));
+                    raw.Add((r.GetString(0).Trim(), r.GetString(1), def));
                 }
             }
+
+            // DONEM-FARKINDALI: sablon firmanin donemi (ör 01) -> hedef firmanin TUM donemlerine (01,02,03,...) kopyala.
+            // LOGO her firma+DONEM icin ayri LG_UPDATE_* prosedurleri tutar; firma 001'de 10-15 donem olabilir.
+            string srcPer = LowestPeriod(raw.Select(x => x.name), src);     // "01"
+            var dstPeriods = DetectPeriods(db, dst);                        // tablolardan: ["01","02","03",...]
+            if (dstPeriods.Count == 0) dstPeriods.Add(srcPer);
+            log($"   donem klonu: sablon firma {src} donem {srcPer} -> firma {dst} donemleri [{string.Join(",", dstPeriods)}]");
+
+            string perTag = srcPer.Length > 0 ? "_" + src + "_" + srcPer : null;
+            var items = new List<(string type, string newname, string newdef)>();
+            foreach (var o in raw)
+            {
+                if (perTag != null && o.name.Contains(perTag))
+                {
+                    // firma+DONEM nesnesi -> her hedef donem icin bir kopya (ad + govdede firma ve donem cevrilir)
+                    foreach (var p in dstPeriods)
+                        items.Add((o.type, o.name.Replace(perTag, "_" + dst + "_" + p), PeriodDef(o.def, src, srcPer, dst, p)));
+                }
+                else
+                {
+                    // firma-duzey (donemsiz) nesne -> tek kopya
+                    items.Add((o.type, NewName(o.name, src, dst), NewDef(o.def, src, dst)));
+                }
+            }
+            // ayni ad birden fazla uretilmesin
+            items = items.GroupBy(x => x.newname.ToLowerInvariant()).Select(g => g.First()).ToList();
 
             // cok gecisli olustur (bagimlilik: view -> view, proc -> view sirasi tutmazsa sonraki gecista duzelir)
             var pending = items;
@@ -232,6 +257,47 @@ namespace VKM.App
             return d;
         }
 
+        // bir firmanin nesne adlarindaki EN DUSUK donem (sablon donem)
+        static string LowestPeriod(IEnumerable<string> names, string firm)
+        {
+            var rx = new Regex("_" + firm + @"_(\d\d)(?=_|$)");
+            var ps = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var n in names) { var m = rx.Match(n); if (m.Success) ps.Add(m.Groups[1].Value); }
+            return ps.Count > 0 ? ps.Min : "01";
+        }
+
+        // bir firmanin TABLOLARINDAKI tum donemler (LG_<firma>_<donem>_...)
+        static List<string> DetectPeriods(string db, string firm)
+        {
+            var ps = new SortedSet<string>(StringComparer.Ordinal);
+            var rx = new Regex("^LG_" + firm + @"_(\d\d)_");
+            using var cn = new SqlConnection(ConnStr(db)); cn.Open();
+            using var cmd = new SqlCommand("SELECT name FROM sys.tables WHERE name LIKE 'LG[_]' + @f + '[_]%';", cn) { CommandTimeout = 300 };
+            cmd.Parameters.AddWithValue("@f", firm);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) { var m = rx.Match(r.GetString(0)); if (m.Success) ps.Add(m.Groups[1].Value); }
+            return ps.ToList();
+        }
+
+        // govdeyi hedef firma + hedef donem icin cevir: _src_srcPer -> _dst_p (donem ref), kalan _src_ -> _dst_ (firma-duzey ref)
+        static string PeriodDef(string def, string src, string srcPer, string dst, string p)
+        {
+            string d = def.Replace("_" + src + "_" + srcPer, "_" + dst + "_" + p);   // donem referanslari
+            d = d.Replace("_" + src + "_", "_" + dst + "_");                          // kalan firma-duzey referanslar
+            foreach (var term in new[] { " ", ")", ",", ";", ".", "\r", "\n", "\t" })
+                d = d.Replace("_" + src + term, "_" + dst + term);                    // sondaki _src
+            return d;
+        }
+
+        // tablo/nesne adini firma+donem bagimsiz "sekil" anahtarina cevir: LG_002_01_INVOICE -> LG_F_P_INVOICE
+        static string Shape(string name)
+        {
+            string s = Regex.Replace(name, @"_\d{3}_\d\d_", "_F_P_");
+            s = Regex.Replace(s, @"_\d{3}_", "_F_");
+            s = Regex.Replace(s, @"_\d{3}$", "_F");
+            return s;
+        }
+
         static void DropObj(string db, string type, string name)
         {
             string kw = type == "P" ? "PROCEDURE" : type == "V" ? "VIEW" : "FUNCTION";
@@ -259,8 +325,12 @@ namespace VKM.App
         // Eksik kolonun VERISI kurtarmada gelmediyse NULL kalir; ama yapi tamamlanir -> LOGO 'Invalid column name' vermez, view'ler olusur.
         static int CompleteColumns(string db, string src, string dst, Action<string> log)
         {
-            var srcTables = ReadTablesCols(db, src);                 // srcTabloAdi -> [(kolon, tipDDL)]
-            // dst firma tablolarinin mevcut kolonlari
+            // sablon firma (src) tablolarini DONEM-BAGIMSIZ "sekil" anahtariyla grupla: LG_002_01_INVOICE -> "LG_F_P_INVOICE"
+            var srcTables = ReadTablesCols(db, src);
+            var templ = new Dictionary<string, List<(string col, string ddl)>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in srcTables) { string sh = Shape(kv.Key); if (!templ.ContainsKey(sh)) templ[sh] = kv.Value; }
+
+            // hedef firma (dst) tablolari + mevcut kolonlari (TUM donemler: 01,02,03,...)
             var dstCols = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             using (var cn = new SqlConnection(ConnStr(db)))
             {
@@ -279,22 +349,23 @@ namespace VKM.App
                 }
             }
 
+            // hedefin HER tablosunu (her donem) sekle gore sablonla esle, eksik kolonlari ekle
             int added = 0, tbls = 0, invBefore = -1, invAfter = -1;
-            foreach (var kv in srcTables)
+            foreach (var kv in dstCols)
             {
-                string dstTbl = NewName(kv.Key, src, dst);
-                if (!dstCols.TryGetValue(dstTbl, out var have)) continue;       // dst'de o tablo yoksa atla
-                bool isInv = dstTbl.EndsWith("_01_INVOICE", StringComparison.OrdinalIgnoreCase);
-                if (isInv) invBefore = have.Count;
+                string dstTbl = kv.Key; var have = kv.Value;
+                if (!templ.TryGetValue(Shape(dstTbl), out var wantCols)) continue;   // sablonda o sekil yoksa atla
+                bool isInv = dstTbl.EndsWith("_INVOICE", StringComparison.OrdinalIgnoreCase);
+                if (isInv && invBefore < 0) invBefore = have.Count;
                 int here = 0;
-                foreach (var (col, ddl) in kv.Value)
+                foreach (var (col, ddl) in wantCols)
                 {
                     if (have.Contains(col)) continue;
                     try { Exec(db, $"ALTER TABLE [dbo].[{dstTbl}] ADD [{col}] {ddl} NULL;", 60); added++; here++; have.Add(col); }
                     catch { }
                 }
                 if (here > 0) tbls++;
-                if (isInv) invAfter = have.Count;
+                if (isInv && invAfter < 0) invAfter = have.Count;
             }
             if (invBefore >= 0) log($"   ornek fatura tablosu kolon: {invBefore} -> {invAfter}");
             log($"   kolon tamamlama: {added} kolon, {tbls} tabloya eklendi.");
