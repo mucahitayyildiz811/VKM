@@ -80,9 +80,12 @@ namespace VKM.App
                     err = "Hicbir firmanin proseduru yok -> klonlanacak saglam firma yok. (Sorun nesne-eksikligi degil; kurtarma prosedurleri hic getirmemis.)";
                     log("x " + err); DropDb(db); SafeDelDir(work); return false;
                 }
+                // gercek LOGO firmasinda BINLERCE tablo olur (001: 4248, 002: 4244). "000" = sistem/ayrilmis firma (bir kac tablo) -> hedef DEGIL.
+                int maxTbl = firms.Values.Max(v => v.tbl);
                 var targets = firms.Where(x => x.Key != src.Key
-                                            && (x.Value.tr > 0 || x.Value.tbl > 0)   // gercek firma (tablo/trigger var)
-                                            && x.Value.p < maxP / 2)                  // ama proseduru belirgin eksik
+                                            && x.Key != "000"                         // LOGO firma 000 = sistem/ayrilmis, gercek sirket degil
+                                            && x.Value.tbl >= Math.Max(100, maxTbl / 2) // gercek firma: dolu firmayla benzer tablo sayisi (2 tablolu "000" degil)
+                                            && x.Value.p < maxP / 2)                   // ama proseduru belirgin eksik
                                    .Select(x => x.Key).OrderBy(x => x).ToList();
                 if (targets.Count == 0)
                 {
