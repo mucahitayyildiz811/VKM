@@ -26,7 +26,7 @@ namespace VKM.App
                     try
                     {
                         var infos = fs.Root.GetFileSystemInfos();
-                        int cnt = infos?.Length ?? 0;
+                        int cnt = infos == null ? 0 : System.Linq.Enumerable.Count(infos);
                         try { fs.Dispose(); } catch { }
                         return (2, $"sağlam · {name} · kökte {cnt} öğe");
                     }
