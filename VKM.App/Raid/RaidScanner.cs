@@ -452,6 +452,13 @@ namespace VKM.App
                 var r = RaidSolver.Solve(members, null, _log, _cancel);
                 _log(r.Report.TrimEnd());
                 if (r.Config == null || r.Score < 0.6) { _log("→ RAID yapısı bulunamadı (bağımsız diskler olabilir). Gerekirse 'Seçili diskleri çöz' / 'Elle kur'."); continue; }
+                // SAHTE RAID koruması: parite/ayna yoksa, üyeler tek başına açılıyorsa ya da
+                // birleşen birim tek diski aşmıyorsa bu bağımsız disklerdir — otomatik RAID olarak gösterme.
+                if (!RaidValidate.PlausibleArray(r.Config, out string vr))
+                {
+                    _log($"→ Otomatik dizi elendi (sahte RAID koruması): {vr}. Diskler bağımsız bırakıldı — gerçekten RAID ise 'Kombinasyon dene' ya da 'Elle RAID kur'.");
+                    continue;
+                }
                 r.Config.Name = "Bulunan RAID";
                 var node = AddVirtual(r.Config, "Bulunan " + r.Config.LevelText());
                 foreach (var d in g) { d.Status = "RAID üyesi (çözücü)"; d.StatusBrush = Brs.Teal; }
