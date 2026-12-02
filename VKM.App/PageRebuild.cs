@@ -1340,12 +1340,24 @@ namespace VKM.App
                     ELSE N'Mahsup' END";
                 // ÖNEMLİ: ORT_PLAN'da aynı plankod birden fazla olabilir (kurtarmada tekrar). Düz JOIN satırları ÇOĞALTIR → tutarlar şişer.
                 // Çözüm: plan adını TOP 1 alt sorguyla al (çoğaltmaz). Yevmiye fiş fiş sıralı (b.ID), mizan önce toplanır sonra ad eklenir.
-                string yevmiyeSql = $@"SELECT b.ID AS fid, b.fisno, b.fistarihi, {fistipiExpr} AS fistipi, b.fisaciklama,
-                        s.hesapkodu, (SELECT TOP 1 pp.planadi FROM dbo.ORT_PLAN pp WHERE pp.plankod=s.hesapkodu ORDER BY pp.ID) AS planadi,
-                        s.fisaciklamasi, ISNULL(s.tlborctutar,0) AS borc, ISNULL(s.tlalactutar,0) AS alacak
+                // İsteğe bağlı kolonlar (Orka sürümüne göre değişebilir) — yoksa NULL döner, sorgu patlamaz
+                string ryevCol   = PickCol(cs, "ORT_FISBASLIK", "b", "fisyevmiyeno");
+                string belTarCol = PickCol(cs, "ORT_FISSATIR", "s", "fisbelgetarihi", "belgetarihi");
+                string serinoCol = PickCol(cs, "ORT_FISSATIR", "s", "belgeserino", "serino");
+                string belNoCol  = PickCol(cs, "ORT_FISSATIR", "s", "fisbelgeno", "belgeno");
+                string aciklCol  = PickCol(cs, "ORT_FISSATIR", "s", "fisaciklamasi", "aciklama");
+                string belTipExpr = BelgeTipiExpr(cs);   // yerel GNL_BELGETIPLERI varsa belge tipi adı, yoksa NULL
+
+                // GERÇEK YEVMİYE DEFTERİ düzeni: detay satırları (fiş → kebir → hesap sıralı).
+                // Kebir özet satırları + genel toplam C# tarafında (BuildOrkaYevmiye) üretilir.
+                string yevmiyeSql = $@"SELECT b.ID AS fid, {ryevCol} AS ryev, b.fisno, b.fistarihi, {fistipiExpr} AS fistipi, b.fisaciklama,
+                        LTRIM(RTRIM(ISNULL(s.hesapkodu,N''))) AS hesapkodu,
+                        (SELECT TOP 1 pp.planadi FROM dbo.ORT_PLAN pp WHERE pp.plankod=s.hesapkodu ORDER BY pp.ID) AS planadi,
+                        {keb} AS kebir, {belTipExpr} AS belgetipi, {belTarCol} AS belgetarihi, {serinoCol} AS serino, {belNoCol} AS belgeno,
+                        {aciklCol} AS aciklama, ISNULL(s.tlborctutar,0) AS borc, ISNULL(s.tlalactutar,0) AS alacak
                     FROM dbo.ORT_FISBASLIK b JOIN dbo.ORT_FISSATIR s ON s.IDFisbaslik=b.ID
                     LEFT JOIN ({PatSub(keb)}) pat ON pat.fid=b.ID
-                    ORDER BY b.fistarihi, b.ID, s.kayitsirano;";
+                    ORDER BY b.fistarihi, b.ID, {keb}, s.hesapkodu, s.kayitsirano;";
                 string mizanSql = @"SELECT g.hesapkodu,
                         (SELECT TOP 1 pp.planadi FROM dbo.ORT_PLAN pp WHERE pp.plankod=g.hesapkodu ORDER BY pp.ID) AS planadi,
                         g.borc, g.alacak, g.borc-g.alacak AS bakiye
@@ -1358,21 +1370,19 @@ namespace VKM.App
                 var miz = Query(cs, mizanSql, 900);
                 var pln = Query(cs, planSql, 300);
 
-                // Her fişe sıralı Madde No ver (fiş değişince artar), fid'i at
-                var yev = new List<object[]>(yevRaw.Count);
-                int madde = 0, fisSayisi = 0; object curFid = null;
-                foreach (var row in yevRaw)
-                {
-                    if (curFid == null || !Equals(row[0], curFid)) { curFid = row[0]; madde++; fisSayisi++; }
-                    yev.Add(new object[] { madde, row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9] });
-                }
+                // kebir (ana hesap) adını bulmak için plan sözlüğü
+                var planDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in pln) { string k = Convert.ToString(p[0])?.Trim() ?? ""; if (k.Length > 0 && !planDict.ContainsKey(k)) planDict[k] = Convert.ToString(p[1]) ?? ""; }
 
-                var hYev = new[] { "Madde No", "Fiş No", "Tarih", "Fiş Tipi", "Fiş Açıklama", "Hesap Kodu", "Hesap Adı", "Satır Açıklama", "Borç", "Alacak" };
+                // Yevmiye Defteri satırlarını (kebir özet + detay + genel toplam) kur
+                var yev = BuildOrkaYevmiye(yevRaw, planDict, out _, out _, out int fisSayisi);
+
+                var hYev = new[] { "R. Yev. No", "Fiş Tarihi", "Fiş Tipi", "Fiş No", "Fiş Açıklaması", "Hesap Kodu", "Hesap Adı", "Belge Tipi", "Belge Tarihi", "S. No", "Belge No", "Açıklama", "Tutar", "Borç Tutar", "Alacak Tutar" };
                 var hMiz = new[] { "Hesap Kodu", "Hesap Adı", "Borç Toplam", "Alacak Toplam", "Bakiye" };
                 var hPln = new[] { "Hesap Kodu", "Hesap Adı" };
                 using (var wb = new ClosedXML.Excel.XLWorkbook())
                 {
-                    WriteYevmiyeSheet(wb, hYev, yev);
+                    WriteYevmiyeSheetOrka(wb, hYev, yev);
                     WriteSheet(wb, "Mizan", hMiz, miz);
                     WriteSheet(wb, "Hesap Planı", hPln, pln);
                     wb.SaveAs(outXlsx);
@@ -1445,6 +1455,95 @@ namespace VKM.App
             ws.Column(3).Style.DateFormat.Format = "dd.MM.yyyy";
             ws.Column(9).Style.NumberFormat.Format = "#,##0.00";
             ws.Column(10).Style.NumberFormat.Format = "#,##0.00";
+            try { ws.SheetView.FreezeRows(1); ws.Columns().AdjustToContents(); } catch { }
+        }
+
+        // İlk var olan kolonu seç (Orka sürüm farkları için); hiçbiri yoksa NULL
+        static string PickCol(string cs, string table, string alias, params string[] names)
+        {
+            foreach (var n in names)
+                try { if (Query(cs, $"SELECT COL_LENGTH('dbo.{table}', N'{n.Replace("'", "''")}');", 60)[0][0] != DBNull.Value) return alias + "." + n; }
+                catch { }
+            return "NULL";
+        }
+
+        // Belge Tipi adı: yerel GNL_BELGETIPLERI tablosu varsa oradan; yoksa NULL (TANIM veritabanı firma .bak'ında olmayabilir)
+        static string BelgeTipiExpr(string cs)
+        {
+            try
+            {
+                if (Query(cs, "SELECT OBJECT_ID('dbo.GNL_BELGETIPLERI');", 60)[0][0] == DBNull.Value) return "NULL";
+                var h = Query(cs, "SELECT COL_LENGTH('dbo.GNL_BELGETIPLERI',N'belgeaciklamasi'), COL_LENGTH('dbo.ORT_FISSATIR',N'fisbelgetipi');", 60)[0];
+                if (h[0] != DBNull.Value && h[1] != DBNull.Value)
+                    return "(SELECT TOP 1 bt.belgeaciklamasi FROM dbo.GNL_BELGETIPLERI bt WHERE bt.ID=s.fisbelgetipi)";
+            }
+            catch { }
+            return "NULL";
+        }
+
+        static string KebStr(object v)
+        {
+            if (v == null || v == DBNull.Value) return "";
+            try { return Convert.ToInt64(v).ToString(); } catch { return Convert.ToString(v)?.Trim() ?? ""; }
+        }
+
+        // Ham detay satırlarından gerçek Yevmiye Defteri düzenini kurar:
+        // her fiş → kebir (ana hesap) özet satırı (Borç/Alacak) + altında detay satırları (Tutar) ; en sonda GENEL TOPLAM.
+        // raw kolon sırası: 0 fid,1 ryev,2 fisno,3 fistarihi,4 fistipi,5 fisaciklama,6 hesapkodu,7 planadi,8 kebir,9 belgetipi,10 belgetarihi,11 serino,12 belgeno,13 aciklama,14 borc,15 alacak
+        static List<object[]> BuildOrkaYevmiye(List<object[]> raw, Dictionary<string, string> planDict, out double totB, out double totA, out int fisCount)
+        {
+            var disp = new List<object[]>();
+            totB = 0; totA = 0; fisCount = 0;
+            object curFid = null; bool firstOfFis = false;
+            int i = 0;
+            while (i < raw.Count)
+            {
+                var row = raw[i];
+                if (!Equals(row[0], curFid)) { curFid = row[0]; fisCount++; firstOfFis = true; }
+                object kebir = row[8];
+                int j = i; double gB = 0, gA = 0; var det = new List<object[]>();
+                while (j < raw.Count && Equals(raw[j][0], curFid) && Equals(raw[j][8], kebir))
+                { gB += ToD(raw[j][14]); gA += ToD(raw[j][15]); det.Add(raw[j]); j++; }
+
+                string kcode = KebStr(kebir);
+                string kname = kcode.Length > 0 && planDict.TryGetValue(kcode, out var nm) ? nm : "";
+                object ryev = firstOfFis ? ((row[1] != null && row[1] != DBNull.Value) ? row[1] : (object)fisCount) : null;
+                // kebir özet satırı
+                disp.Add(new object[] { ryev, row[3], row[4], row[2], row[5], kcode, kname, null, null, null, null, null, 0.0, gB, gA });
+                firstOfFis = false; totB += gB; totA += gA;
+                // detay satırları
+                foreach (var d in det)
+                {
+                    double b = ToD(d[14]), a = ToD(d[15]); double tut = b != 0 ? b : a;
+                    disp.Add(new object[] { null, d[3], d[4], d[2], d[5], d[6], d[7], d[9], d[10], d[11], d[12], d[13], tut, 0.0, 0.0 });
+                }
+                i = j;
+            }
+            disp.Add(new object[] { null, null, null, null, null, null, "GENEL TOPLAM", null, null, null, null, null, null, totB, totA });
+            return disp;
+        }
+
+        // Yevmiye Defteri sayfası (15 sütun): kebir özet satırları koyu, GENEL TOPLAM vurgulu.
+        static void WriteYevmiyeSheetOrka(ClosedXML.Excel.XLWorkbook wb, string[] headers, List<object[]> rows)
+        {
+            var ws = wb.Worksheets.Add("Yevmiye Defteri");
+            for (int c = 0; c < headers.Length; c++) { var h = ws.Cell(1, c + 1); h.Value = headers[c]; h.Style.Font.Bold = true; }
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                for (int c = 0; c < headers.Length && c < row.Length; c++) SetCell(ws.Cell(r + 2, c + 1), row[c]);
+                bool isTotal = Convert.ToString(row.Length > 6 ? row[6] : null) == "GENEL TOPLAM";
+                bool isKebir = !isTotal && ToD(row.Length > 12 ? row[12] : null) == 0 && (ToD(row.Length > 13 ? row[13] : null) != 0 || ToD(row.Length > 14 ? row[14] : null) != 0);
+                if (isKebir) ws.Range(r + 2, 6, r + 2, 7).Style.Font.Bold = true;
+                if (isTotal)
+                {
+                    var rng = ws.Range(r + 2, 1, r + 2, headers.Length);
+                    rng.Style.Font.Bold = true; rng.Style.Fill.BackgroundColor = ClosedXML.Excel.XLColor.FromArgb(235, 235, 235);
+                }
+            }
+            ws.Column(2).Style.DateFormat.Format = "dd.MM.yyyy";   // Fiş Tarihi
+            ws.Column(9).Style.DateFormat.Format = "dd.MM.yyyy";   // Belge Tarihi
+            foreach (int mc in new[] { 13, 14, 15 }) ws.Column(mc).Style.NumberFormat.Format = "#,##0.00";
             try { ws.SheetView.FreezeRows(1); ws.Columns().AdjustToContents(); } catch { }
         }
 
