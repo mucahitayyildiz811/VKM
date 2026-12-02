@@ -192,6 +192,8 @@
                                     <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Visibility="{Binding CheckVisibility}" VerticalAlignment="Center" Margin="0,0,6,0"
                                               ToolTip="'Seçili diskleri çöz' için işaretle"/>
                                     <ContentControl Content="{Binding Icon, Converter={StaticResource RaidIcon}}" Width="19" Height="19" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                    <Ellipse Width="9" Height="9" Margin="0,0,7,0" VerticalAlignment="Center"
+                                             Fill="{Binding DotBrush}" Visibility="{Binding DotVisibility}" ToolTip="{Binding Status}"/>
                                     <TextBlock Text="{Binding Name}" Foreground="{DynamicResource BrText}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                                 <TextBlock Grid.Column="2" Text="{Binding Detail}" Foreground="{DynamicResource BrDim}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Detail}"/>

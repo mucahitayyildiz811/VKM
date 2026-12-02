@@ -263,22 +263,45 @@ namespace VKM.App
             foreach (var r in roots) { _items.Add(r); _diskNodes.Add(r); }
         }
 
-        // Her sanal birimin dosya sistemi KÖKÜNÜ arka planda kontrol et → yeşil/turuncu/kırmızı boya.
-        // (Açma: normal akışta birime çift tık. Ayrı 'Bul ve Aç' düğmesi yok.)
+        // Girilebilir mi kontrol edilecek düğüm: fiziksel bölüm (Part), RAID birimi (Volume)
+        // ve bölümsüz-FS disk (Disk). Swap atlanır. Diğerleri bağlanmayı denyince -1 döner (nokta yok).
+        private static bool ShouldCheck(RaidNode n)
+        {
+            if (n.Open == null) return false;
+            var fs = (n.Fs ?? "").ToLowerInvariant();
+            if (fs.Contains("swap")) return false;
+            if (n.Kind is RaidNodeKind.Volume or RaidNodeKind.Part) return true;   // her bölüm denenir
+            if (n.Kind == RaidNodeKind.Disk) return fs.Length > 0;                 // yalnız bölümsüz-FS disk
+            return false;
+        }
+
+        // UFS tarzı "GİRİLEBİLİR Mİ" ışığı: her bölümün kökünü arka planda bağlamayı dener.
+        // Girilebiliyorsa adının HEMEN yanına 🟢 yeşil nokta; FS var ama bozuksa 🔴; FS değilse nokta yok.
+        // Böylece hangi bölüme çift tıklayıp içine gireceğin bir bakışta belli olur.
         private void HealthPass()
         {
-            var vols = new List<RaidNode>();
-            void Walk(RaidNode n) { if (n.Kind == RaidNodeKind.Volume && n.Open != null) vols.Add(n); foreach (var c in n.Children) Walk(c); }
-            foreach (var v in _scanner?.Virtual ?? Enumerable.Empty<RaidNode>()) Walk(v);
-            if (vols.Count == 0) return;
-            Status("birimlerin kökü kontrol ediliyor…");
+            var targets = new List<RaidNode>();
+            void Walk(RaidNode n) { if (ShouldCheck(n)) targets.Add(n); foreach (var c in n.Children) Walk(c); }
+            foreach (var top in _items) Walk(top);
+            if (targets.Count == 0) return;
+            Status("bölümlere girilebiliyor mu kontrol ediliyor…");
+            var cts = _cts;
             Task.Run(() =>
             {
-                foreach (var v in vols)
+                foreach (var v in targets)
                 {
+                    if (cts?.IsCancellationRequested == true) break;
                     var (lvl, st) = VolumeHealth.Check(v);
-                    if (lvl < 0) continue;
-                    Dispatcher.Invoke(() => { v.Status = st; v.StatusBrush = lvl == 2 ? Brs.Ok : lvl == 1 ? Brs.Warn : Brs.Bad; });
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (lvl >= 0)
+                        {
+                            v.DotBrush = lvl == 2 ? Brs.Ok : lvl == 1 ? Brs.Warn : Brs.Bad;
+                            v.DotVisibility = Visibility.Visible;
+                            if (v.Kind != RaidNodeKind.Disk) v.Status = st;   // disk satırında SMART'ı ezme
+                        }
+                        else v.DotVisibility = Visibility.Collapsed;
+                    });
                 }
                 Dispatcher.Invoke(() => Status("hazır"));
             });

@@ -37,6 +37,13 @@ namespace VKM.App
         public bool IsChecked { get => _checked; set { _checked = value; On(nameof(IsChecked)); } }
         public Visibility CheckVisibility => Kind == RaidNodeKind.Disk ? Visibility.Visible : Visibility.Collapsed;
 
+        // UFS tarzı "girilebilir mi" ışığı: bölümün adının HEMEN yanında nokta
+        // 🟢 yeşil = bağlanıp içine girilebiliyor · 🔴 kırmızı = FS var ama bozuk · yok = FS değil
+        private Brush _dotBrush = Brushes.Transparent;
+        public Brush DotBrush { get => _dotBrush; set { _dotBrush = value; On(nameof(DotBrush)); } }
+        private Visibility _dotVis = Visibility.Collapsed;
+        public Visibility DotVisibility { get => _dotVis; set { _dotVis = value; On(nameof(DotVisibility)); } }
+
         public RaidMember? Member;          // disk / bölüm
         public RaidConfig? Config;          // sanal RAID
         public DiskInfo? Disk;              // SMART
