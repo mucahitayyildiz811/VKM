@@ -102,16 +102,22 @@
         <!-- Üst çubuk -->
         <Border Grid.Row="0" Background="{DynamicResource BrPanel}" BorderBrush="{DynamicResource BrLine}" BorderThickness="0,0,0,1" Padding="12,10,12,4">
             <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <WrapPanel Grid.Column="0">
+                <WrapPanel Grid.Row="0" Grid.Column="0">
                     <Button x:Name="ScanBtn" Content="🔄 Diskleri tara · RAID bul" Style="{StaticResource BtnMain}" Click="Scan_Click"
                             ToolTip="Tüm diskleri okur (salt okunur), RAID/NAS/LVM yapılarını otomatik kurar. Üst verisi olmayan eş boyutlu diskleri çözücüyle çözer."/>
                     <Button Content="＋ İmaj ekle" Style="{StaticResource Btn}" Click="AddImage_Click" ToolTip="RAID üyesi olarak disk imajı ekle (.img/.dd/.bin/.raw/.001)"/>
                     <Button Content="🧩 Seçili diskleri çöz" Style="{StaticResource Btn}" Click="SolveSelected_Click"
                             ToolTip="Kutucuğu işaretli diskler üzerinde üst verisiz RAID çözücüsünü çalıştırır (HP, IBM, Adaptec, bozuk kontrolcü…)"/>
+                    <Button x:Name="BruteBtn" Content="🧪 Kombinasyon dene" Style="{StaticResource Btn}" Click="BruteForce_Click"
+                            ToolTip="Tüm kombinasyonları dener: disk sırası × blok boyutu × sol/sağ yerleşim. Fazla/eski diski otomatik eler. Canlı ilerleme; sonuç oturmasa bile en olası geometriyi gösterir."/>
                     <Button Content="⚙ Elle RAID kur" Style="{StaticResource Btn}" Click="Manual_Click"/>
                     <Button Content="📂 Yapılandırma yükle" Style="{StaticResource Btn}" Click="LoadCfg_Click"/>
                     <Button x:Name="StopBtn" Content="■ Durdur" Style="{StaticResource Btn}" Click="Stop_Click" IsEnabled="False"/>
@@ -119,7 +125,9 @@
                     <Button Content="↺ Düzeni sıfırla" Style="{StaticResource Btn}" Click="ResetLayout_Click" ToolTip="Sütun ve panel genişliklerini varsayılana döndür"/>
                     <Button x:Name="LogToggleBtn" Content="📋 Log" Style="{StaticResource Btn}" Click="LogToggle_Click" ToolTip="Alt günlüğü göster / gizle"/>
                 </WrapPanel>
-                <TextBlock Grid.Column="1" x:Name="StatusText" Foreground="{DynamicResource BrDim}" VerticalAlignment="Center" Margin="10,0,4,6" FontSize="12"/>
+                <TextBlock Grid.Row="0" Grid.Column="1" x:Name="StatusText" Foreground="{DynamicResource BrDim}" VerticalAlignment="Center" Margin="10,0,4,6" FontSize="12"/>
+                <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" x:Name="Progress" Height="5" Margin="0,0,0,6" Minimum="0" Maximum="1"
+                             Background="{DynamicResource BrCard}" BorderThickness="0" Foreground="{DynamicResource BrAccent}" Visibility="Collapsed"/>
             </Grid>
         </Border>
 
@@ -162,6 +170,7 @@
                     </Grid>
                 </Border>
                 <TreeView Grid.Row="1" x:Name="Tree" Background="Transparent" BorderThickness="0" Padding="4"
+                          AllowDrop="True" DragOver="Tree_DragOver" Drop="Tree_Drop"
                           ItemContainerStyle="{StaticResource RowItem}"
                           SelectedItemChanged="Tree_SelectedItemChanged" MouseDoubleClick="Tree_MouseDoubleClick"
                           PreviewMouseRightButtonDown="Tree_PreviewMouseRightButtonDown" ContextMenuOpening="Tree_ContextMenuOpening"
@@ -198,8 +207,8 @@
                         </HierarchicalDataTemplate>
                     </TreeView.ItemTemplate>
                 </TreeView>
-                <TextBlock Grid.Row="1" x:Name="EmptyText" Foreground="{DynamicResource BrDim}" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
-                           Text="Diskler taranınca RAID'ler burada otomatik görünür.&#10;Diskleri takın, '🔄 Diskleri tara' deyin — başka bir şey yapmanız gerekmez."/>
+                <TextBlock Grid.Row="1" x:Name="EmptyText" IsHitTestVisible="False" Foreground="{DynamicResource BrDim}" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                           Text="Diskler taranınca RAID'ler burada otomatik görünür.&#10;Diskleri takın, '🔄 Diskleri tara' deyin — ya da imaj dosyalarını buraya sürükleyip bırakın."/>
             </Grid>
 
             <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="{DynamicResource BrLine}" Cursor="SizeWE" ShowsPreview="False"

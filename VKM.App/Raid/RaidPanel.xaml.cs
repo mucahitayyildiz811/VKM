@@ -264,6 +264,29 @@ namespace VKM.App
 
         private void Stop_Click(object sender, RoutedEventArgs e) { _cts?.Cancel(); Log("Durdurma istendi."); }
 
+        // sürükle-bırak: imaj/disk dosyalarını ağaca bırak → RAID üyesi olarak ekle
+        private void Tree_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void Tree_Drop(object sender, DragEventArgs e)
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            var files = (string[])e.Data.GetData(DataFormats.FileDrop);
+            int added = 0;
+            foreach (var f in files.OrderBy(x => x))
+            {
+                try
+                {
+                    if (File.Exists(f) && !_images.Any(i => i.ImagePath == f)) { _images.Add(ImageMember(f)); Log("İmaj eklendi (sürükle-bırak): " + f); added++; }
+                }
+                catch (Exception ex) { Log("Eklenemedi: " + f + " · " + ex.Message); }
+            }
+            if (added > 0) Scan_Click(sender, new RoutedEventArgs());
+        }
+
         private void AddImage_Click(object sender, RoutedEventArgs e)
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
@@ -793,6 +816,42 @@ namespace VKM.App
                 if (r.Config == null) { Status("bulunamadı"); return; }
                 if (r.Score < 0.6) Log("⚠ Güven düşük — sonucu kontrol edin (içerik tanınıyor mu, parite kontrolü).");
                 Dispatcher.Invoke(() => AddVirtualNode(r.Config, "Çözücü: " + r.Config.LevelText()));
+            });
+        }
+
+        // ---------------- kombinasyon taraması (brute-force, Faz 2) ----------------
+        private void Prog(double f, string msg)
+        {
+            if (!Dispatcher.CheckAccess()) { Dispatcher.InvokeAsync(() => Prog(f, msg)); return; }
+            Progress.Visibility = Visibility.Visible;
+            Progress.Value = Math.Clamp(f, 0, 1);
+            StatusText.Text = msg;
+        }
+        private void ProgDone() { if (!Dispatcher.CheckAccess()) { Dispatcher.InvokeAsync(ProgDone); return; } Progress.Visibility = Visibility.Collapsed; }
+
+        private void BruteForce_Click(object sender, RoutedEventArgs e)
+        {
+            // işaretli diskler; işaret yoksa tüm fiziksel diskler
+            var members = _diskNodes.Where(d => d.IsChecked && d.Member != null).Select(d => d.Member!).ToList();
+            if (members.Count < 2) members = _diskNodes.Where(d => d.Member != null).Select(d => d.Member!).ToList();
+            if (members.Count < 2) { MessageBox.Show("En az 2 disk gerekir. Diskleri tarayın ya da '＋ İmaj ekle' ile ekleyin; istersen kutucukla seç.", "Kombinasyon dene"); return; }
+            _cts?.Cancel(); _cts = new CancellationTokenSource(); var tok = _cts.Token;
+            Busy = true; Status("kombinasyonlar deneniyor…");
+            ShowRight("Kombinasyon taraması", $"{members.Count} disk üzerinde tüm kombinasyonlar deneniyor (disk sırası × blok × sol/sağ yerleşim).\nFazla / eski disk otomatik eleniyor. İlerleme üstte; '■ Durdur' ile durdurabilirsin.");
+            Log($"Kombinasyon taraması: {members.Count} disk → {string.Join(", ", members.Select(m => m.Name))}");
+            Task.Run(() =>
+            {
+                BfResult r;
+                try { r = RaidBruteForce.Run(members, Log, Prog, () => tok.IsCancellationRequested); }
+                catch (Exception ex) { Log("Kombinasyon hatası: " + ex.Message); Dispatcher.Invoke(() => { Busy = false; ProgDone(); Status("hata"); }); return; }
+                Log(r.Report.TrimEnd());
+                Dispatcher.Invoke(() =>
+                {
+                    Busy = false; ProgDone();
+                    ShowRight("Kombinasyon sonucu — " + (r.Best?.Summary() ?? "bulunamadı"), r.Report);
+                    Status(r.Best != null ? $"en iyi: {r.Best.Summary()}" : "bulunamadı");
+                    if (r.Best != null) AddVirtualNode(r.Best, "Brute-force: " + r.Best.LevelText());
+                });
             });
         }
 
