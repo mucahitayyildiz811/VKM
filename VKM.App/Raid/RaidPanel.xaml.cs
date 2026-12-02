@@ -81,6 +81,7 @@ namespace VKM.App
         private RaidScanner? _scanner;
         private CancellationTokenSource? _cts;
         private bool _scannedOnce;
+        private bool _autoOpenAfterScan;
 
         public RaidPanel()
         {
@@ -249,6 +250,8 @@ namespace VKM.App
                     Status(tok.IsCancellationRequested ? "durduruldu" : $"bitti · {_scanner?.Virtual.Count ?? 0} sanal aygıt");
                     Log("Tarama bitti.");
                     if (_items.Count == 0) EmptyText.Visibility = Visibility.Visible;
+                    bool ao = _autoOpenAfterScan; _autoOpenAfterScan = false;
+                    if (!tok.IsCancellationRequested) HealthPass(ao);
                 });
             });
         }
@@ -260,6 +263,71 @@ namespace VKM.App
             foreach (var v in virt) _items.Add(v);
             _items.Add(new RaidNode { Kind = RaidNodeKind.Info, Icon = "", Name = "FİZİKSEL DİSKLER", NameBrush = Brs.Teal, Info = "Takılı diskler ve imajlar. Kutucukla seçip '🧩 Seçili diskleri çöz' ya da '⚙ Elle RAID kur'." });
             foreach (var r in roots) { _items.Add(r); _diskNodes.Add(r); }
+        }
+
+        // ---------------- UFS tarzı: Bul ve Aç (tek tık zinciri) ----------------
+        private void FindAndOpen_Click(object sender, RoutedEventArgs e)
+        {
+            _autoOpenAfterScan = true;
+            Scan_Click(sender, e);   // tara → kur → kök sağlık → en sağlam birimi aç / kök bozuksa tara öner
+        }
+
+        // Her sanal birimin dosya sistemi KÖKÜNÜ arka planda kontrol et, yeşil/turuncu/kırmızı boya.
+        // autoOpen: en sağlam birimi kendiliğinden aç; sağlam yoksa kök bozuksa kayıp-FS taraması öner.
+        private void HealthPass(bool autoOpen)
+        {
+            var vols = new List<RaidNode>();
+            void Walk(RaidNode n) { if (n.Kind == RaidNodeKind.Volume && n.Open != null) vols.Add(n); foreach (var c in n.Children) Walk(c); }
+            foreach (var v in _scanner?.Virtual ?? Enumerable.Empty<RaidNode>()) Walk(v);
+            if (vols.Count == 0) { if (autoOpen) AutoOpen(new List<(RaidNode, int)>()); return; }
+            Status("birimlerin kökü kontrol ediliyor…");
+            Task.Run(() =>
+            {
+                var res = new List<(RaidNode v, int lvl)>();
+                foreach (var v in vols)
+                {
+                    var (lvl, st) = VolumeHealth.Check(v);
+                    res.Add((v, lvl));
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (lvl < 0) return;
+                        v.Status = st;
+                        v.StatusBrush = lvl == 2 ? Brs.Ok : lvl == 1 ? Brs.Warn : Brs.Bad;
+                    });
+                }
+                Dispatcher.Invoke(() => { Status("hazır"); if (autoOpen) AutoOpen(res); });
+            });
+        }
+
+        private void AutoOpen(List<(RaidNode v, int lvl)> res)
+        {
+            var green = res.Where(r => r.lvl == 2).OrderByDescending(r => r.v.Length).ToList();
+            if (green.Count > 0)
+            {
+                Log("Sağlam birim açılıyor: " + green[0].v.Name);
+                OpenNode(green[0].v);
+                return;
+            }
+            var red = res.Where(r => r.lvl == 0).OrderByDescending(r => r.v.Length).ToList();
+            if (red.Count > 0)
+            {
+                var n = red[0].v;
+                if (MessageBox.Show($"'{n.Name}' kuruldu ama dosya sisteminin kökü bozuk görünüyor (silinmiş / format / bozuk FS).\n\nKayıp dosya sistemi / silinmiş dosya taraması yapılsın mı?\n(Kısa tarama: sadece bu birimde, baştan.)",
+                    "Bul ve Aç — kök bozuk", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                    FsScan(n);
+                return;
+            }
+            // hiç tanınan birim yok: dizi kuruldu ama içerik ham/şifreli/yanlış ayar
+            var raid = _scanner?.Virtual.FirstOrDefault(v => v.Config != null);
+            if (raid != null)
+            {
+                raid.IsExpanded = true;
+                Log("Açılacak tanınan birim yok. Dizi kuruldu ama içerik tanınmadı — '⚙ RAID ayarı' ile blok/sıra/yerleşim değiştir ya da sağ tık → 'Kayıp FS tara'.");
+                if (MessageBox.Show($"'{raid.Name}' kuruldu ama üzerinde tanınan bir dosya sistemi yok (yanlış ayar ya da ham/şifreli olabilir).\n\nKayıp dosya sistemi / bölüm taraması denensin mi?",
+                    "Bul ve Aç", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                    FsScan(raid);
+            }
+            else Log("RAID bulunamadı. Diskleri kutucukla seçip '🧪 Kombinasyon dene' ya da '⚙ Elle RAID kur'.");
         }
 
         private void Stop_Click(object sender, RoutedEventArgs e) { _cts?.Cancel(); Log("Durdurma istendi."); }
@@ -376,48 +444,57 @@ namespace VKM.App
             var n = Sel;
             TreeMenu.Items.Clear();
             if (n == null || n.Kind == RaidNodeKind.Info) { e.Handled = true; return; }
-            void Add(string text, Action a, bool enabled = true)
+            void Add(ItemCollection col, string text, Action a, bool enabled = true)
             {
                 var mi = new MenuItem { Header = text, IsEnabled = enabled };
                 mi.Click += (_, _) => a();
-                TreeMenu.Items.Add(mi);
+                col.Add(mi);
             }
-            if (n.Open != null && n.Kind != RaidNodeKind.LvmVg) Add("📂 Veri Kurtarma'da aç", () => OpenNode(n));
+
+            // ---- BİRİNCİL (günlük işin %95'i — sade) ----
+            if (n.Open != null && n.Kind != RaidNodeKind.LvmVg) Add(TreeMenu.Items, "📂 Veri Kurtarma'da aç", () => OpenNode(n));
+            if (n.Config != null) Add(TreeMenu.Items, "⚙ RAID ayarı — sıra / blok / yerleşim", () => Edit_Click(this, new RoutedEventArgs()));
+            if (n.Open != null && n.Kind != RaidNodeKind.LvmVg) Add(TreeMenu.Items, "🔍 Kayıp dosya sistemi / silinmiş dosya tara", () => FsScan(n));
+            if (n.Open != null) Add(TreeMenu.Items, "💾 İmaj al", () => Image_Click(this, new RoutedEventArgs()));
+            if (n.Kind is RaidNodeKind.Disk or RaidNodeKind.Part or RaidNodeKind.Volume or RaidNodeKind.Raid)
+                Add(TreeMenu.Items, "ℹ Özellikler", () => Props_Click(this, new RoutedEventArgs()));
+
+            // ---- GELİŞMİŞ (gerekli tüm UFS özellikleri, tek alt menüde) ----
+            var adv = new MenuItem { Header = "⋯ Gelişmiş" };
             if (n.Config != null)
             {
-                Add("▦ RAID bilgileri", () => ShowRight("RAID bilgileri — " + n.Name, RaidScanner.RaidInfoText(n.Config!)));
-                Add("🧪 Parite kontrolü", () => Parity_Click(this, new RoutedEventArgs()), n.Config.Kind is RaidKind.Raid5 or RaidKind.Raid6);
-                Add("🔎 Eski (düşmüş) diski bul", () => Stale_Click(this, new RoutedEventArgs()), n.Config.Kind is RaidKind.Raid5 or RaidKind.Raid6 && n.Config.Missing == 0);
-                Add("⚙ Ayarları değiştir (sıra, blok, yerleşim…)", () => Edit_Click(this, new RoutedEventArgs()));
-                Add("💾 Yapılandırmayı kaydet", () => SaveCfg_Click(this, new RoutedEventArgs()));
+                Add(adv.Items, "▦ RAID bilgileri", () => ShowRight("RAID bilgileri — " + n.Name, RaidScanner.RaidInfoText(n.Config!)));
+                Add(adv.Items, "🧪 Parite kontrolü", () => Parity_Click(this, new RoutedEventArgs()), n.Config.Kind is RaidKind.Raid5 or RaidKind.Raid6);
+                Add(adv.Items, "🔎 Eski (düşmüş) diski bul", () => Stale_Click(this, new RoutedEventArgs()), n.Config.Kind is RaidKind.Raid5 or RaidKind.Raid6 && n.Config.Missing == 0);
+                Add(adv.Items, "💾 RAID yapılandırmasını kaydet", () => SaveCfg_Click(this, new RoutedEventArgs()));
             }
             if (n.Member != null && n.Kind is RaidNodeKind.Disk or RaidNodeKind.Part)
-                Add("▦ Eski RAID yapısını göster (sıra, blok, sol/sağ, seviye)", () => Old_Click(this, new RoutedEventArgs()));
-            if (n.Kind is RaidNodeKind.Disk or RaidNodeKind.Part or RaidNodeKind.Volume or RaidNodeKind.Raid)
-                Add("ℹ Özellikler", () => Props_Click(this, new RoutedEventArgs()));
-            if (n.Kind == RaidNodeKind.Disk) Add(n.IsChecked ? "☐ Çözücü seçiminden çıkar" : "☑ Çözücü için işaretle", () => n.IsChecked = !n.IsChecked);
+                Add(adv.Items, "▦ Eski RAID yapısı (sıra, blok, sol/sağ, seviye)", () => Old_Click(this, new RoutedEventArgs()));
             if (n.Open != null && n.Kind != RaidNodeKind.LvmVg)
             {
-                TreeMenu.Items.Add(new Separator());
-                Add("🔍 Kayıp bölüm / dosya sistemi / RAID-LVM parçası ara…", () => FsScan(n));
-                Add("✚ Bölüm tanımla (başlangıç + boyut)…", () => DefinePart(n));
-                Add("⇆ Bölüm tablosunu 4096 bayt sektörle oku", () => Reread4K(n));
-            }
-            if (n.Member != null && n.Kind == RaidNodeKind.Disk)
-            {
-                Add("🩹 Okunamayan sektör haritası yükle (ddrescue / LBA listesi)…", () => LoadBadMap(n));
-                if (n.Member.BadRanges != null) Add("🩹 Sektör haritasını kaldır", () => { n.Member.SetBadMap(null); n.Status = "harita kaldırıldı"; Log("Harita kaldırıldı: " + n.Name); });
+                Add(adv.Items, "✚ Bölüm tanımla (başlangıç + boyut)…", () => DefinePart(n));
+                Add(adv.Items, "⇆ Bölüm tablosunu 4096 bayt sektörle oku", () => Reread4K(n));
             }
             if (n.Open != null)
             {
-                TreeMenu.Items.Add(new Separator());
-                Add("🔎 Hex görüntüle", () => Hex_Click(this, new RoutedEventArgs()));
-                Add("💾 İmaj al", () => Image_Click(this, new RoutedEventArgs()));
-                Add("#️⃣ Hash hesapla (MD5 / SHA-1 / SHA-256)", () => Hash(n));
+                Add(adv.Items, "🔎 Hex görüntüle", () => Hex_Click(this, new RoutedEventArgs()));
+                Add(adv.Items, "#️⃣ Hash (MD5 / SHA-1 / SHA-256)", () => Hash(n));
             }
+            if (n.Member != null && n.Kind == RaidNodeKind.Disk)
+            {
+                Add(adv.Items, "🩹 Okunamayan sektör haritası yükle (ddrescue / LBA)…", () => LoadBadMap(n));
+                if (n.Member.BadRanges != null) Add(adv.Items, "🩹 Sektör haritasını kaldır", () => { n.Member.SetBadMap(null); n.Status = "harita kaldırıldı"; Log("Harita kaldırıldı: " + n.Name); });
+            }
+            if (n.Kind == RaidNodeKind.Disk) Add(adv.Items, n.IsChecked ? "☐ Çözücü seçiminden çıkar" : "☑ Çözücü için işaretle", () => n.IsChecked = !n.IsChecked);
             if (n.Kind is RaidNodeKind.Raid or RaidNodeKind.Volume or RaidNodeKind.LvmVg || (n.Kind == RaidNodeKind.Disk && n.Member?.ImagePath.Length > 0))
-                Add("✕ Listeden çıkar", () => RemoveNode(n));
-            Add("📋 Satırı kopyala", () => { try { Clipboard.SetText($"{n.Name}\t{n.Detail}\t{n.StartText}\t{n.SizeText}\t{n.Status}"); } catch { } });
+                Add(adv.Items, "✕ Listeden çıkar", () => RemoveNode(n));
+            Add(adv.Items, "📋 Satırı kopyala", () => { try { Clipboard.SetText($"{n.Name}\t{n.Detail}\t{n.StartText}\t{n.SizeText}\t{n.Status}"); } catch { } });
+
+            if (adv.Items.Count > 0)
+            {
+                if (TreeMenu.Items.Count > 0) TreeMenu.Items.Add(new Separator());
+                TreeMenu.Items.Add(adv);
+            }
         }
 
         private void Props_Click(object sender, RoutedEventArgs e)
@@ -796,6 +873,7 @@ namespace VKM.App
                     Busy = false; Status("hazır");
                     Log($"Kuruldu: {c.Summary()} → {Fmt.Size(c.Capacity())}");
                     if (node.Children.Count > 0) Log("İçerik: " + string.Join(", ", node.Children.Select(x => x.Name + " " + x.SizeText)));
+                    HealthPass(false);   // yeni kurulan birimlerin kökünü de renklendir
                 });
             });
         }

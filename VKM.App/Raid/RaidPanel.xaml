@@ -111,9 +111,11 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <WrapPanel Grid.Row="0" Grid.Column="0">
-                    <Button x:Name="ScanBtn" Content="🔄 Diskleri tara · RAID bul" Style="{StaticResource BtnMain}" Click="Scan_Click"
-                            ToolTip="Tüm diskleri okur (salt okunur), RAID/NAS/LVM yapılarını otomatik kurar. Üst verisi olmayan eş boyutlu diskleri çözücüyle çözer."/>
-                    <Button Content="＋ İmaj ekle" Style="{StaticResource Btn}" Click="AddImage_Click" ToolTip="RAID üyesi olarak disk imajı ekle (.img/.dd/.bin/.raw/.001)"/>
+                    <Button Content="▶ RAID Bul ve Aç" Style="{StaticResource BtnMain}" Click="FindAndOpen_Click"
+                            ToolTip="Tek tık: diskleri tara → RAID'i otomatik kur → kökü kontrol et → en sağlam birimi aç. Kök bozuksa kısa kayıp-FS taraması önerir."/>
+                    <Button x:Name="ScanBtn" Content="🔄 Diskleri tara" Style="{StaticResource Btn}" Click="Scan_Click"
+                            ToolTip="Tüm diskleri okur (salt okunur), RAID/NAS/LVM yapılarını otomatik kurar ve birimlerin kök sağlığını renklendirir — açmadan."/>
+                    <Button Content="＋ İmaj ekle" Style="{StaticResource Btn}" Click="AddImage_Click" ToolTip="RAID üyesi olarak disk imajı ekle (.img/.dd/.bin/.raw/.001). Dosyayı ağaca sürükleyip de bırakabilirsin."/>
                     <Button Content="🧩 Seçili diskleri çöz" Style="{StaticResource Btn}" Click="SolveSelected_Click"
                             ToolTip="Kutucuğu işaretli diskler üzerinde üst verisiz RAID çözücüsünü çalıştırır (HP, IBM, Adaptec, bozuk kontrolcü…)"/>
                     <Button x:Name="BruteBtn" Content="🧪 Kombinasyon dene" Style="{StaticResource Btn}" Click="BruteForce_Click"
@@ -166,7 +168,8 @@
                         <GridSplitter Grid.Column="5" Style="{StaticResource ColSplit}"/>
                         <TextBlock Grid.Column="6" Text="Boyut" TextAlignment="Right" Margin="4,0"/>
                         <GridSplitter Grid.Column="7" Style="{StaticResource ColSplit}"/>
-                        <TextBlock Grid.Column="8" Text="Durum / sağlık" Margin="4,0"/>
+                        <TextBlock Grid.Column="8" Text="Durum / sağlık" Margin="4,0"
+                                   ToolTip="Birim kök sağlığı (UFS mantığı):  🟢 yeşil = sağlam (kök okunuyor, dosyalar çıkar)   🟠 turuncu = eksik/kısmi (pariteden ya da kök sınırlı)   🔴 kırmızı = bozuk kök (silinmiş/format — kayıp FS tara)"/>
                     </Grid>
                 </Border>
                 <TreeView Grid.Row="1" x:Name="Tree" Background="Transparent" BorderThickness="0" Padding="4"
