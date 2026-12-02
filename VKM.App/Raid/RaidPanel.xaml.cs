@@ -81,7 +81,6 @@ namespace VKM.App
         private RaidScanner? _scanner;
         private CancellationTokenSource? _cts;
         private bool _scannedOnce;
-        private bool _autoOpenAfterScan;
 
         public RaidPanel()
         {
@@ -250,8 +249,7 @@ namespace VKM.App
                     Status(tok.IsCancellationRequested ? "durduruldu" : $"bitti · {_scanner?.Virtual.Count ?? 0} sanal aygıt");
                     Log("Tarama bitti.");
                     if (_items.Count == 0) EmptyText.Visibility = Visibility.Visible;
-                    bool ao = _autoOpenAfterScan; _autoOpenAfterScan = false;
-                    if (!tok.IsCancellationRequested) HealthPass(ao);
+                    if (!tok.IsCancellationRequested) HealthPass();
                 });
             });
         }
@@ -265,69 +263,25 @@ namespace VKM.App
             foreach (var r in roots) { _items.Add(r); _diskNodes.Add(r); }
         }
 
-        // ---------------- UFS tarzı: Bul ve Aç (tek tık zinciri) ----------------
-        private void FindAndOpen_Click(object sender, RoutedEventArgs e)
-        {
-            _autoOpenAfterScan = true;
-            Scan_Click(sender, e);   // tara → kur → kök sağlık → en sağlam birimi aç / kök bozuksa tara öner
-        }
-
-        // Her sanal birimin dosya sistemi KÖKÜNÜ arka planda kontrol et, yeşil/turuncu/kırmızı boya.
-        // autoOpen: en sağlam birimi kendiliğinden aç; sağlam yoksa kök bozuksa kayıp-FS taraması öner.
-        private void HealthPass(bool autoOpen)
+        // Her sanal birimin dosya sistemi KÖKÜNÜ arka planda kontrol et → yeşil/turuncu/kırmızı boya.
+        // (Açma: normal akışta birime çift tık. Ayrı 'Bul ve Aç' düğmesi yok.)
+        private void HealthPass()
         {
             var vols = new List<RaidNode>();
             void Walk(RaidNode n) { if (n.Kind == RaidNodeKind.Volume && n.Open != null) vols.Add(n); foreach (var c in n.Children) Walk(c); }
             foreach (var v in _scanner?.Virtual ?? Enumerable.Empty<RaidNode>()) Walk(v);
-            if (vols.Count == 0) { if (autoOpen) AutoOpen(new List<(RaidNode, int)>()); return; }
+            if (vols.Count == 0) return;
             Status("birimlerin kökü kontrol ediliyor…");
             Task.Run(() =>
             {
-                var res = new List<(RaidNode v, int lvl)>();
                 foreach (var v in vols)
                 {
                     var (lvl, st) = VolumeHealth.Check(v);
-                    res.Add((v, lvl));
-                    Dispatcher.Invoke(() =>
-                    {
-                        if (lvl < 0) return;
-                        v.Status = st;
-                        v.StatusBrush = lvl == 2 ? Brs.Ok : lvl == 1 ? Brs.Warn : Brs.Bad;
-                    });
+                    if (lvl < 0) continue;
+                    Dispatcher.Invoke(() => { v.Status = st; v.StatusBrush = lvl == 2 ? Brs.Ok : lvl == 1 ? Brs.Warn : Brs.Bad; });
                 }
-                Dispatcher.Invoke(() => { Status("hazır"); if (autoOpen) AutoOpen(res); });
+                Dispatcher.Invoke(() => Status("hazır"));
             });
-        }
-
-        private void AutoOpen(List<(RaidNode v, int lvl)> res)
-        {
-            var green = res.Where(r => r.lvl == 2).OrderByDescending(r => r.v.Length).ToList();
-            if (green.Count > 0)
-            {
-                Log("Sağlam birim açılıyor: " + green[0].v.Name);
-                OpenNode(green[0].v);
-                return;
-            }
-            var red = res.Where(r => r.lvl == 0).OrderByDescending(r => r.v.Length).ToList();
-            if (red.Count > 0)
-            {
-                var n = red[0].v;
-                if (MessageBox.Show($"'{n.Name}' kuruldu ama dosya sisteminin kökü bozuk görünüyor (silinmiş / format / bozuk FS).\n\nKayıp dosya sistemi / silinmiş dosya taraması yapılsın mı?\n(Kısa tarama: sadece bu birimde, baştan.)",
-                    "Bul ve Aç — kök bozuk", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-                    FsScan(n);
-                return;
-            }
-            // hiç tanınan birim yok: dizi kuruldu ama içerik ham/şifreli/yanlış ayar
-            var raid = _scanner?.Virtual.FirstOrDefault(v => v.Config != null);
-            if (raid != null)
-            {
-                raid.IsExpanded = true;
-                Log("Açılacak tanınan birim yok. Dizi kuruldu ama içerik tanınmadı — '⚙ RAID ayarı' ile blok/sıra/yerleşim değiştir ya da sağ tık → 'Kayıp FS tara'.");
-                if (MessageBox.Show($"'{raid.Name}' kuruldu ama üzerinde tanınan bir dosya sistemi yok (yanlış ayar ya da ham/şifreli olabilir).\n\nKayıp dosya sistemi / bölüm taraması denensin mi?",
-                    "Bul ve Aç", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-                    FsScan(raid);
-            }
-            else Log("RAID bulunamadı. Diskleri kutucukla seçip '🧪 Kombinasyon dene' ya da '⚙ Elle RAID kur'.");
         }
 
         private void Stop_Click(object sender, RoutedEventArgs e) { _cts?.Cancel(); Log("Durdurma istendi."); }
@@ -453,6 +407,22 @@ namespace VKM.App
 
             // ---- BİRİNCİL (günlük işin %95'i — sade) ----
             if (n.Open != null && n.Kind != RaidNodeKind.LvmVg) Add(TreeMenu.Items, "📂 Veri Kurtarma'da aç", () => OpenNode(n));
+
+            // ---- DİSKE SAĞ TIK → RAID OLUŞTUR / ÜYE EKLE ----
+            if (n.Kind == RaidNodeKind.Disk)
+            {
+                int chk = _diskNodes.Count(d => d.IsChecked && d.Member != null);
+                var mk = new MenuItem { Header = "🧩 RAID oluştur / üye ekle" };
+                Add(mk.Items, n.IsChecked ? "☑ RAID üyesi (seçili) — çıkar" : "☐ RAID üyesi olarak seç", () => n.IsChecked = !n.IsChecked);
+                mk.Items.Add(new Separator());
+                Add(mk.Items, "⚙ Elle kur — sıra / blok / yerleşim (builder'da üye ekle)", () => { n.IsChecked = true; Manual_Click(this, new RoutedEventArgs()); });
+                Add(mk.Items, $"🧠 Otomatik çöz — işaretli {chk} disk", () => SolveSelected_Click(this, new RoutedEventArgs()), chk >= 2);
+                Add(mk.Items, $"🧪 Kombinasyonları dene — işaretli {chk} disk", () => BruteForce_Click(this, new RoutedEventArgs()), chk >= 2);
+                mk.Items.Add(new Separator());
+                Add(mk.Items, "📂 Kayıtlı RAID yapılandırması yükle…", () => LoadCfg_Click(this, new RoutedEventArgs()));
+                TreeMenu.Items.Add(mk);
+            }
+
             if (n.Config != null) Add(TreeMenu.Items, "⚙ RAID ayarı — sıra / blok / yerleşim", () => Edit_Click(this, new RoutedEventArgs()));
             if (n.Open != null && n.Kind != RaidNodeKind.LvmVg) Add(TreeMenu.Items, "🔍 Kayıp dosya sistemi / silinmiş dosya tara", () => FsScan(n));
             if (n.Open != null) Add(TreeMenu.Items, "💾 İmaj al", () => Image_Click(this, new RoutedEventArgs()));
@@ -485,7 +455,6 @@ namespace VKM.App
                 Add(adv.Items, "🩹 Okunamayan sektör haritası yükle (ddrescue / LBA)…", () => LoadBadMap(n));
                 if (n.Member.BadRanges != null) Add(adv.Items, "🩹 Sektör haritasını kaldır", () => { n.Member.SetBadMap(null); n.Status = "harita kaldırıldı"; Log("Harita kaldırıldı: " + n.Name); });
             }
-            if (n.Kind == RaidNodeKind.Disk) Add(adv.Items, n.IsChecked ? "☐ Çözücü seçiminden çıkar" : "☑ Çözücü için işaretle", () => n.IsChecked = !n.IsChecked);
             if (n.Kind is RaidNodeKind.Raid or RaidNodeKind.Volume or RaidNodeKind.LvmVg || (n.Kind == RaidNodeKind.Disk && n.Member?.ImagePath.Length > 0))
                 Add(adv.Items, "✕ Listeden çıkar", () => RemoveNode(n));
             Add(adv.Items, "📋 Satırı kopyala", () => { try { Clipboard.SetText($"{n.Name}\t{n.Detail}\t{n.StartText}\t{n.SizeText}\t{n.Status}"); } catch { } });
@@ -873,7 +842,7 @@ namespace VKM.App
                     Busy = false; Status("hazır");
                     Log($"Kuruldu: {c.Summary()} → {Fmt.Size(c.Capacity())}");
                     if (node.Children.Count > 0) Log("İçerik: " + string.Join(", ", node.Children.Select(x => x.Name + " " + x.SizeText)));
-                    HealthPass(false);   // yeni kurulan birimlerin kökünü de renklendir
+                    HealthPass();   // yeni kurulan birimlerin kökünü de renklendir
                 });
             });
         }

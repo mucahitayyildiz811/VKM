@@ -111,17 +111,9 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <WrapPanel Grid.Row="0" Grid.Column="0">
-                    <Button Content="▶ RAID Bul ve Aç" Style="{StaticResource BtnMain}" Click="FindAndOpen_Click"
-                            ToolTip="Tek tık: diskleri tara → RAID'i otomatik kur → kökü kontrol et → en sağlam birimi aç. Kök bozuksa kısa kayıp-FS taraması önerir."/>
-                    <Button x:Name="ScanBtn" Content="🔄 Diskleri tara" Style="{StaticResource Btn}" Click="Scan_Click"
-                            ToolTip="Tüm diskleri okur (salt okunur), RAID/NAS/LVM yapılarını otomatik kurar ve birimlerin kök sağlığını renklendirir — açmadan."/>
+                    <Button x:Name="ScanBtn" Content="🔄 Diskleri tara" Style="{StaticResource BtnMain}" Click="Scan_Click"
+                            ToolTip="Tüm diskleri okur (salt okunur), RAID/NAS/LVM'yi otomatik kurar ve birimlerin kök sağlığını renklendirir. RAID'i elle kurmak için bir diske SAĞ TIKLA → 'RAID oluştur'."/>
                     <Button Content="＋ İmaj ekle" Style="{StaticResource Btn}" Click="AddImage_Click" ToolTip="RAID üyesi olarak disk imajı ekle (.img/.dd/.bin/.raw/.001). Dosyayı ağaca sürükleyip de bırakabilirsin."/>
-                    <Button Content="🧩 Seçili diskleri çöz" Style="{StaticResource Btn}" Click="SolveSelected_Click"
-                            ToolTip="Kutucuğu işaretli diskler üzerinde üst verisiz RAID çözücüsünü çalıştırır (HP, IBM, Adaptec, bozuk kontrolcü…)"/>
-                    <Button x:Name="BruteBtn" Content="🧪 Kombinasyon dene" Style="{StaticResource Btn}" Click="BruteForce_Click"
-                            ToolTip="Tüm kombinasyonları dener: disk sırası × blok boyutu × sol/sağ yerleşim. Fazla/eski diski otomatik eler. Canlı ilerleme; sonuç oturmasa bile en olası geometriyi gösterir."/>
-                    <Button Content="⚙ Elle RAID kur" Style="{StaticResource Btn}" Click="Manual_Click"/>
-                    <Button Content="📂 Yapılandırma yükle" Style="{StaticResource Btn}" Click="LoadCfg_Click"/>
                     <Button x:Name="StopBtn" Content="■ Durdur" Style="{StaticResource Btn}" Click="Stop_Click" IsEnabled="False"/>
                     <Button Content="◧ Ayrıntı paneli" Style="{StaticResource Btn}" Click="TogglePanel_Click" ToolTip="Sağdaki ayrıntı panelini aç / kapat"/>
                     <Button Content="↺ Düzeni sıfırla" Style="{StaticResource Btn}" Click="ResetLayout_Click" ToolTip="Sütun ve panel genişliklerini varsayılana döndür"/>
@@ -211,7 +203,7 @@
                     </TreeView.ItemTemplate>
                 </TreeView>
                 <TextBlock Grid.Row="1" x:Name="EmptyText" IsHitTestVisible="False" Foreground="{DynamicResource BrDim}" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
-                           Text="Diskler taranınca RAID'ler burada otomatik görünür.&#10;Diskleri takın, '🔄 Diskleri tara' deyin — ya da imaj dosyalarını buraya sürükleyip bırakın."/>
+                           Text="Diskler taranınca RAID'ler burada otomatik görünür.&#10;Elle kurmak için bir diske SAĞ TIKLA → 'RAID oluştur / üye ekle'. İmaj dosyalarını buraya sürükleyip de bırakabilirsin."/>
             </Grid>
 
             <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="{DynamicResource BrLine}" Cursor="SizeWE" ShowsPreview="False"
