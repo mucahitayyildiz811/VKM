@@ -213,29 +213,22 @@
                 <Border Grid.Row="0" Background="{DynamicResource BrHead}" BorderBrush="{DynamicResource BrLine}" BorderThickness="0,0,0,1" Padding="12,5">
                     <Grid>
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="📋 Günlük" Foreground="{DynamicResource BrText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock Text="ℹ Bilgi" Foreground="{DynamicResource BrText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <TextBlock x:Name="LogCount" Foreground="{DynamicResource BrDim}" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button Content="Temizle" Click="LogClear_Click" Height="24" Padding="10,0" FontSize="11"
-                                    Background="{DynamicResource BrBtn}" Foreground="{DynamicResource BrText}" BorderBrush="{DynamicResource BrLine}" BorderThickness="1" Cursor="Hand"/>
+                            <Button Content="🧹 Temizle" Click="LogClear_Click" Height="24" Padding="10,0" FontSize="11"
+                                    Background="{DynamicResource BrBtn}" Foreground="{DynamicResource BrText}" BorderBrush="{DynamicResource BrLine}" BorderThickness="1" Cursor="Hand"
+                                    ToolTip="Bilgi panelini temizle — temiz sayfa"/>
                             <Button x:Name="LogToggle" Content="▾" Click="LogToggle_Click" Width="26" Height="24" Margin="8,0,0,0" FontSize="11"
                                     Background="{DynamicResource BrBtn}" Foreground="{DynamicResource BrText}" BorderBrush="{DynamicResource BrLine}" BorderThickness="1" Cursor="Hand" ToolTip="Gizle / göster"/>
                         </StackPanel>
                     </Grid>
                 </Border>
-                <ScrollViewer x:Name="LogScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10,6">
-                    <ItemsControl x:Name="LogList">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
-                                    <TextBlock Text="{Binding Time}" Foreground="{DynamicResource BrDim}" FontFamily="Consolas" FontSize="11.5" Width="62"/>
-                                    <TextBlock Text="{Binding Text}" Foreground="{Binding Color}" FontFamily="Consolas" FontSize="11.5" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                <TextBox x:Name="LogBox" Grid.Row="1" IsReadOnly="True" TextWrapping="Wrap"
+                         Background="{DynamicResource BrBg}" Foreground="{DynamicResource BrText2}" BorderThickness="0"
+                         FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto" Padding="10,6"
+                         ToolTip="Salt okunur · seç ve Ctrl+C ile kopyala"/>
             </Grid>
         </Border>
     </Grid>

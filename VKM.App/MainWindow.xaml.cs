@@ -47,8 +47,7 @@ namespace VKM.App
             ModuleBar.ModuleChanged += OnModule;
             ModuleBar.Select("veri");
 
-            LogList.ItemsSource = Log.Items;
-            Log.Added += () => { LogCount.Text = Log.Items.Count > 0 ? "(" + Log.Items.Count + ")" : ""; LogScroll.ScrollToEnd(); };
+            Log.Added += RefreshLog;
             Log.Info("Veri Kurtarma Merkezi hazır. (build: yuzey-tani v3 · log tanılama)");
 
             // Sol UFS ağacı = RAID paneli (disk → bölüm → üyelerin altında dizi); açılan düğüm sağda sekmede
@@ -56,20 +55,31 @@ namespace VKM.App
             UpdateDiskPanel();
         }
 
+        // Alt 'Bilgi' paneli: Log.Items'ı salt okunur/kopyalanabilir TextBox'a yazar
+        private void RefreshLog()
+        {
+            if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(RefreshLog)); return; }
+            var sb = new System.Text.StringBuilder();
+            foreach (var it in Log.Items) sb.Append(it.Time).Append("  ").Append(it.Text).Append('\n');
+            LogBox.Text = sb.ToString();
+            LogCount.Text = Log.Items.Count > 0 ? "(" + Log.Items.Count + ")" : "";
+            LogBox.ScrollToEnd();
+        }
+
         private double _logH = 170;
-        private void LogClear_Click(object sender, RoutedEventArgs e) => Log.Clear();
+        private void LogClear_Click(object sender, RoutedEventArgs e) { Log.Clear(); LogBox.Clear(); LogCount.Text = ""; }
         private void LogToggle_Click(object sender, RoutedEventArgs e)
         {
-            bool open = LogScroll.Visibility == Visibility.Visible;
+            bool open = LogBox.Visibility == Visibility.Visible;
             if (open)
             {
                 if (LogRow.ActualHeight > 40) _logH = LogRow.ActualHeight;
-                LogScroll.Visibility = Visibility.Collapsed; LogSplit.Visibility = Visibility.Collapsed;
+                LogBox.Visibility = Visibility.Collapsed; LogSplit.Visibility = Visibility.Collapsed;
                 LogRow.Height = GridLength.Auto; LogToggle.Content = "▴";
             }
             else
             {
-                LogScroll.Visibility = Visibility.Visible; LogSplit.Visibility = Visibility.Visible;
+                LogBox.Visibility = Visibility.Visible; LogSplit.Visibility = Visibility.Visible;
                 LogRow.Height = new GridLength(_logH); LogToggle.Content = "▾";
             }
         }

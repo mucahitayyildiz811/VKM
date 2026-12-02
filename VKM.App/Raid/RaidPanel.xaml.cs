@@ -117,28 +117,16 @@ namespace VKM.App
         }
 
         // ---------------- düzen ----------------
-        private void TogglePanel_Click(object sender, RoutedEventArgs e)
-        {
-            Cols.Right = Cols.Right.Value > 40 ? new GridLength(0) : new GridLength(Math.Max(300, Cols.LastRight));
-        }
-        private void Split_DoubleClick(object sender, MouseButtonEventArgs e) => TogglePanel_Click(sender, e);
-        private void ResetLayout_Click(object sender, RoutedEventArgs e) { Cols.Reset(); Log("Düzen varsayılana döndü."); }
+        private void ResetLayout_Click(object sender, RoutedEventArgs e) { Cols.Reset(); Log("Sütun genişlikleri varsayılana döndü."); }
 
+        // Ayrıntılar artık sağ panelde değil; alttaki ortak 'Bilgi' panelinde (kopyalanabilir) gösterilir.
         private void ShowRight(string title, string text)
         {
-            if (Cols.Right.Value < 40) Cols.Right = new GridLength(Math.Max(380, Cols.LastRight));
-            DetTitle.Text = title;
-            DetText.Text = text;
-            DetText.ScrollToHome();
+            VKM.App.Log.Info("══ " + title + " ══\n" + (text ?? "").Replace("\r", "").TrimEnd());
         }
 
-        // ---------------- log ----------------
-        private void Log(string line)
-        {
-            if (!Dispatcher.CheckAccess()) { Dispatcher.InvokeAsync(() => Log(line)); return; }
-            LogBox.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + line + Environment.NewLine);
-            LogBox.ScrollToEnd();
-        }
+        // ---------------- log ---------------- (alttaki ortak 'Bilgi' paneline yazar)
+        private void Log(string line) => VKM.App.Log.Info(line);
         private void Status(string s) { if (!Dispatcher.CheckAccess()) { Dispatcher.InvokeAsync(() => Status(s)); return; } StatusText.Text = s; }
 
         private bool Busy
@@ -191,13 +179,6 @@ namespace VKM.App
         }
 
         // ---------------- tarama ----------------
-        private void LogToggle_Click(object sender, RoutedEventArgs e)
-        {
-            bool show = LogRow.Height.Value < 1;
-            LogSplitRow.Height = new GridLength(show ? 6 : 0);
-            LogRow.Height = new GridLength(show ? 170 : 0);
-        }
-
         public void AutoScan() { if (_disks != null && _disks.Count > 0 && ScanBtn.IsEnabled) Scan_Click(this, new RoutedEventArgs()); }
 
         private void Scan_Click(object sender, RoutedEventArgs e)
@@ -351,21 +332,8 @@ namespace VKM.App
         // ---------------- seçim / ayrıntı ----------------
         private RaidNode? Sel => Tree.SelectedItem as RaidNode;
 
-        private void Tree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
-        {
-            var n = Sel;
-            bool has = n != null && n.Open != null && n.Kind != RaidNodeKind.Info;
-            OpenBtn.IsEnabled = has; HexBtn.IsEnabled = has; ImageBtn.IsEnabled = has;
-            ParityBtn.IsEnabled = n?.Config != null && n.Config.Kind is RaidKind.Raid5 or RaidKind.Raid6;
-            EditBtn.IsEnabled = n?.Config != null;
-            SaveCfgBtn.IsEnabled = n?.Config != null;
-            StaleBtn.IsEnabled = n?.Config != null && n.Config.Kind is RaidKind.Raid5 or RaidKind.Raid6 && n.Config.Missing == 0;
-            OldBtn.IsEnabled = n?.Member != null && n.Kind is RaidNodeKind.Disk or RaidNodeKind.Part;
-            PropBtn.IsEnabled = n != null && n.Kind is RaidNodeKind.Disk or RaidNodeKind.Part or RaidNodeKind.Volume or RaidNodeKind.Raid;
-            if (n == null) { DetTitle.Text = "Seçili öğe"; DetText.Text = ""; return; }
-            DetTitle.Text = n.Name;
-            DetText.Text = n.Info;
-        }
+        // Seçim artık sağ paneli sürmüyor; işlemler sağ-tık menüsünde, ayrıntılar alttaki 'Bilgi' panelinde.
+        private void Tree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e) { }
 
         private void Tree_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
