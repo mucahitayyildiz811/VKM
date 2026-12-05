@@ -274,6 +274,44 @@ namespace VKM.App
             return c[0].Key.ad;
         }
 
+        // KARDEŞ DESEN: Tek Düzen Hesap Planı'nda KDV-oranlı muavinler (15x/19x/39x/60x/61x…) hep aynı kalıptadır:
+        // "%<oran> KDV'li … Alışı/Satışı". Adı boş/placeholder kalan "P OO" hesabını, AYNI üst hesabın (P) adı DOLU
+        // bir kardeşinden türetir: kardeşin adındaki "%NN" → bu hesabın oranı. Uydurma DEĞİL — orana göre uyarlama;
+        // kardeşin adında "%NN" yoksa (ör. cari/stok muavinleri) dokunmaz. Referans yıl olmadan da çalışır.
+        static void FillSiblingPattern(string cs, Action<string> log)
+        {
+            try
+            {
+                var rows = Query(cs, "SELECT ID, LTRIM(RTRIM(plankod)), LTRIM(RTRIM(ISNULL(planadi,N''))) FROM dbo.ORT_PLAN WHERE plankod IS NOT NULL;", 600);
+                var named = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);  // üst kod → dolu kardeş adları
+                var gaps = new List<(long id, string parent, string seg)>();
+                var rateRx = new Regex(@"^\d{2}$");
+                foreach (var r in rows)
+                {
+                    string kod = Convert.ToString(r[1]) ?? ""; string ad = Convert.ToString(r[2]) ?? "";
+                    int sp = kod.LastIndexOf(' ');
+                    if (sp <= 0) continue;                               // yalnız muavin (çok seviyeli)
+                    string parent = kod.Substring(0, sp), seg = kod.Substring(sp + 1);
+                    bool bad = ad.Length < 2 || ad.IndexOf("(adı kurtar", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!bad) { if (!named.TryGetValue(parent, out var l)) named[parent] = l = new(); l.Add(ad); }
+                    else if (rateRx.IsMatch(seg)) gaps.Add((Convert.ToInt64(r[0]), parent, seg));
+                }
+                int filled = 0;
+                var pctRx = new Regex(@"%\s?\d{2}");
+                foreach (var g in gaps)
+                {
+                    if (!named.TryGetValue(g.parent, out var sibs)) continue;
+                    string? tpl = sibs.FirstOrDefault(s => pctRx.IsMatch(s));   // %NN içeren dolu kardeş
+                    if (tpl == null) continue;
+                    string newname = pctRx.Replace(tpl, "%" + g.seg);
+                    if (newname.Length > 100) newname = newname.Substring(0, 100);
+                    try { ExecSql(cs, $"UPDATE dbo.ORT_PLAN SET planadi=N'{newname.Replace("'", "''")}' WHERE ID={g.id};", 60); filled++; } catch { }
+                }
+                if (filled > 0) log($"Hesap planı: {filled} KDV-oranlı muavin hesabın boş adı, kardeş hesabın deseninden türetildi (referanssız).");
+            }
+            catch (Exception ex) { log("Kardeş-desen doldurma atlandı: " + First(ex.Message)); }
+        }
+
         sealed class RecTbl
         {
             public string Orig = "", Tn = ""; public long Rows;
@@ -3244,7 +3282,7 @@ namespace VKM.App
                     SELECT s.hesapkodu AS k, s.IDHesapkodu AS pid FROM dbo.ORT_FISSATIR s
                     UNION ALL SELECT s.karsihesapkodu, NULL FROM dbo.ORT_FISSATIR s) x
                 WHERE LTRIM(ISNULL(k,N''))<>N'' AND NOT EXISTS (SELECT 1 FROM dbo.ORT_PLAN p WHERE p.plankod=x.k) GROUP BY k;", 300);
-            if (need.Count == 0) { if (named > 0) log($"Hesap planı: {named} hesabın boş adı cari karttan dolduruldu."); return; }
+            if (need.Count == 0) { FillSiblingPattern(cs, log); if (named > 0) log($"Hesap planı: {named} hesabın boş adı cari karttan dolduruldu."); return; }
             var cols = Query(cs, "SELECT name, system_type_id, is_nullable, is_identity, is_computed FROM sys.columns WHERE object_id=OBJECT_ID('dbo.ORT_PLAN') ORDER BY column_id;", 60)
                        .Select(q => (name: Convert.ToString(q[0]) ?? "", type: Convert.ToInt32(q[1]), nul: Convert.ToBoolean(q[2]), ident: Convert.ToBoolean(q[3]), comp: Convert.ToBoolean(q[4])))
                        .Where(k => !k.comp && k.type != 189).ToList();
@@ -3316,6 +3354,7 @@ namespace VKM.App
                 }
                 catch { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;" + (ident ? " SET IDENTITY_INSERT dbo.ORT_PLAN OFF;" : ""), 60); } catch { } }
             }
+            FillSiblingPattern(cs, log);   // sentezlenen placeholder'ları da kardeş-desenle doldur (referanssız)
             log($"Hesap planı: fişlerde kullanılıp planda olmayan {need.Count} hesap → {made} açıldı ({fromRef2} adı 2024 referansından, {fromCari} adı cari karttan" + (fromCommon > 0 ? $", {fromCommon} adı diğer firmaların ortak planından" : "") +
                 (noName.Count > 0 ? $", {noName.Count} adı kurtarılamadı: " + string.Join(", ", noName.Take(8)) + (noName.Count > 8 ? " …" : "") : "") + ")" +
                 (named > 0 ? $" · {named} hesabın boş adı cari karttan dolduruldu" : "") + ".");
