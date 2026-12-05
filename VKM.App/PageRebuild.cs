@@ -1713,8 +1713,20 @@ namespace VKM.App
                                         .ToDictionary(g => g.Key, g => g.Count());
                 if (c.Tables.Count(t => t.Cols.Count > 0) == 0) { err = "Sistem kataloğundan kullanıcı tablosu çıkarılamadı (katalog sayfaları hasarlı). Referans dosya vermeyi dene."; return false; }
                 string cs0 = Conn("master");
+                // COLLATION: Kurtarılan DB, REFERANSIN (ve dolayısıyla programın, ör. ORKA Turkish_CS_AS_WS) collation'ı ile
+                // kurulmalı. Yoksa referanstan gelen CS_AS_WS kolonlar ile DB-default CI_AS çakışır → program (ORKA qryKontrol)
+                // "Cannot resolve collation conflict" verir. Referans yoksa eski varsayılan (Turkish_CI_AS) korunur.
+                string dbColl = "Turkish_CI_AS";
+                if (refCreated)
+                    try
+                    {
+                        var cn = Query(cs0, $"SELECT CONVERT(sysname, DATABASEPROPERTYEX(N'{refDb.Replace("'", "''")}', 'Collation'));", 60);
+                        string? cc = (cn.Count > 0 && cn[0][0] != DBNull.Value) ? Convert.ToString(cn[0][0]) : null;
+                        if (!string.IsNullOrWhiteSpace(cc)) { dbColl = cc!.Trim(); log($"Kurtarılan DB collation = referanstan alındı: {dbColl} (program ile uyum için)"); }
+                    }
+                    catch (Exception ex) { log("Referans collation okunamadı, varsayılan kullanılacak: " + First(ex.Message)); }
                 ExecSql(cs0, $"CREATE DATABASE [{db}] ON (NAME='{db}_dat', FILENAME=N'{Esc(Path.Combine(work, db + ".mdf"))}') " +
-                              $"LOG ON (NAME='{db}_log', FILENAME=N'{Esc(Path.Combine(work, db + "_log.ldf"))}') COLLATE Turkish_CI_AS;", 300);
+                              $"LOG ON (NAME='{db}_log', FILENAME=N'{Esc(Path.Combine(work, db + "_log.ldf"))}') COLLATE {dbColl};", 300);
                 dbCreated = true;
                 ExecSql(cs0, $"ALTER DATABASE [{db}] SET RECOVERY SIMPLE;", 60);
                 string cs = Conn(db);
