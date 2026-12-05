@@ -1995,7 +1995,31 @@ namespace VKM.App
                         try { if (hTmp != null && Directory.Exists(hTmp)) Directory.Delete(hTmp, true); } catch { }
                     }
                 }
-                try { RepairPlanRefs(finalDb, Path.GetDirectoryName(outBak) ?? ".", log); } catch (Exception ex) { log("Hesap planı bağlantı onarımı atlandı: " + First(ex.Message)); }
+                // HESAP ADLARI: içerikten kurtarmada da REFERANSI ad kaynağı olarak kullan.
+                // (Kullanıcı 2024'ü 'Referans' olarak yüklese bile — eskiden bu yolda referanssız çağrılıyordu,
+                //  o yüzden 2024'te ADIYLA duran hesaplar bile '(adı kurtarılamadı)' kalıyordu.)
+                // Temiz bir kopya yükleyip FillFromHelper + RepairPlanRefs'i referansla çalıştır; isimler 2024'ten dolar.
+                string? refForNames = (!string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath!)) ? refPath : null;
+                if (refForNames != null)
+                {
+                    string hDbN = "VKM_RefAd_" + Environment.ProcessId + "_" + DateTime.Now.ToString("HHmmssfff"); string? hTmpN = null; int kcN = KnownCompat; bool used = false;
+                    try
+                    {
+                        bool hOk = LoadRef(refForNames, hDbN, refWork ?? work, out string herr);
+                        if (!hOk && !(herr.Contains("version") || herr.Contains("sürüm"))) { hTmpN = Path.Combine(Path.GetTempPath(), "VKM_refad_" + DateTime.Now.ToString("HHmmssfff")); hOk = LoadRef(refForNames, hDbN, hTmpN, out herr); }
+                        if (hOk)
+                        {
+                            used = true;
+                            log(""); log("══════ REFERANSTAN HESAP ADI / PLAN TAMAMLAMA ══════  (" + Path.GetFileName(refForNames) + ")");
+                            try { FillFromHelper(finalDb, hDbN, log); } catch (Exception ex) { log("Referanstan doldurma atlandı: " + First(ex.Message)); }
+                            try { RepairPlanRefs(finalDb, Path.GetDirectoryName(outBak) ?? ".", log, hDbN); } catch (Exception ex) { log("Hesap planı bağlantı onarımı (referanslı) atlandı: " + First(ex.Message)); }
+                        }
+                    }
+                    catch (Exception ex) { log("Referanstan ad tamamlama atlandı: " + First(ex.Message)); }
+                    finally { KnownCompat = kcN; try { ExecSql(Conn("master"), $"IF DB_ID('{hDbN}') IS NOT NULL BEGIN ALTER DATABASE [{hDbN}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{hDbN}]; END", 120); } catch { } try { if (hTmpN != null && Directory.Exists(hTmpN)) Directory.Delete(hTmpN, true); } catch { } }
+                    if (!used) { try { RepairPlanRefs(finalDb, Path.GetDirectoryName(outBak) ?? ".", log); } catch (Exception ex) { log("Hesap planı bağlantı onarımı atlandı: " + First(ex.Message)); } }
+                }
+                else { try { RepairPlanRefs(finalDb, Path.GetDirectoryName(outBak) ?? ".", log); } catch (Exception ex) { log("Hesap planı bağlantı onarımı atlandı: " + First(ex.Message)); } }
                 try { RebuildHeadersFromQuickEntry(finalDb, log); } catch (Exception ex) { log("Hızlı fişten başlık üretimi atlandı: " + First(ex.Message)); }
                 try { RebuildHeadersFromOrphanLines(finalDb, log); } catch (Exception ex) { log("Yetim satırlardan başlık bütünleme atlandı: " + First(ex.Message)); }
                 try { AssignMissingFisTipi(finalDb, log); } catch (Exception ex) { log("Fiş tipi belirleme atlandı: " + First(ex.Message)); }
