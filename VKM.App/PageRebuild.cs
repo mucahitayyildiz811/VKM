@@ -1314,6 +1314,10 @@ namespace VKM.App
                 // fiş satırı → plan köprüsü (IDHesapkodu) + gerçek kolon adı TANISI
                 try { RepairLinePlanLinks(db, log); } catch (Exception ex) { log("Fiş-plan köprü onarımı atlandı: " + First(ex.Message)); }
 
+                // hesap TÜRÜ (Kebir/Muavin/Grup) + seviye: sentezlenen hesaplar Kebir şablonundan klonlandığı için
+                // Muavin olması gereken alt hesaplar Kebir kalmış olabilir → kod yapısına göre düzelt
+                try { FixAccountTypes(db, log); } catch (Exception ex) { log("Hesap türü onarımı atlandı: " + First(ex.Message)); }
+
                 try { RebuildHeadersFromQuickEntry(db, log); } catch (Exception ex) { log("Hızlı fişten başlık üretimi atlandı: " + First(ex.Message)); }
                 try { RebuildHeadersFromOrphanLines(db, log); } catch (Exception ex) { log("Yetim satırlardan başlık bütünleme atlandı: " + First(ex.Message)); }
                 try { AssignMissingFisTipi(db, log); } catch (Exception ex) { log("Fiş tipi belirleme atlandı: " + First(ex.Message)); }
@@ -2032,6 +2036,7 @@ namespace VKM.App
                     if (!used) { try { RepairPlanRefs(finalDb, Path.GetDirectoryName(outBak) ?? ".", log); } catch (Exception ex) { log("Hesap planı bağlantı onarımı atlandı: " + First(ex.Message)); } }
                 }
                 else { try { RepairPlanRefs(finalDb, Path.GetDirectoryName(outBak) ?? ".", log); } catch (Exception ex) { log("Hesap planı bağlantı onarımı atlandı: " + First(ex.Message)); } }
+                try { FixAccountTypes(finalDb, log); } catch (Exception ex) { log("Hesap türü onarımı atlandı: " + First(ex.Message)); }
                 try { RebuildHeadersFromQuickEntry(finalDb, log); } catch (Exception ex) { log("Hızlı fişten başlık üretimi atlandı: " + First(ex.Message)); }
                 try { RebuildHeadersFromOrphanLines(finalDb, log); } catch (Exception ex) { log("Yetim satırlardan başlık bütünleme atlandı: " + First(ex.Message)); }
                 try { AssignMissingFisTipi(finalDb, log); } catch (Exception ex) { log("Fiş tipi belirleme atlandı: " + First(ex.Message)); }
@@ -3400,6 +3405,76 @@ namespace VKM.App
             log($"Hesap planı: fişlerde kullanılıp planda olmayan {need.Count} hesap → {made} açıldı ({fromRef2} adı 2024 referansından, {fromCari} adı cari karttan" + (fromCommon > 0 ? $", {fromCommon} adı diğer firmaların ortak planından" : "") +
                 (noName.Count > 0 ? $", {noName.Count} adı kurtarılamadı: " + string.Join(", ", noName.Take(8)) + (noName.Count > 8 ? " …" : "") : "") + ")" +
                 (named > 0 ? $" · {named} hesabın boş adı cari karttan dolduruldu" : "") + ".");
+        }
+
+        // ── Hesap TÜRÜ (Kebir/Muavin/Grup) + seviye onarımı ───────────────────────────────────────────
+        // Kural (yalnız koddan): boşluk=0 → Kebir (640 çocuğu olmasa da Kebir); boşluk≥1 & altında hesap VAR
+        // → Grup; boşluk≥1 & yaprak (altında hesap YOK) → Muavin. Fişlerden sentezlenen hesaplar bir Kebir
+        // şablonundan klonlandığı için 'tipi'/'seviye' Kebir kalır → Muavin olması gereken alt hesap Kebir görünür.
+        // Kebir/Muavin'in SAYISAL değerini BİLMEDEN düzeltiriz: her hesabın tipini, aynı yapısal kategorideki
+        // ÇOĞUNLUĞUN değerine çekeriz. GÜVENLİK: yalnız kategorinin ≥%80'i tek değerde toplanmışsa (gerçek
+        // tür alanı) dokunuruz; aksi halde o kategoriyi atlar → kişisel/karma kolonları yanlışlıkla ezmeyiz.
+        static void FixAccountTypes(string db, Action<string> log)
+        {
+            string cs = Conn(db);
+            if (Query(cs, "SELECT OBJECT_ID('dbo.ORT_PLAN');", 60)[0][0] == DBNull.Value) return;
+            bool hasTipi   = Query(cs, "SELECT COL_LENGTH('dbo.ORT_PLAN','tipi');",   60)[0][0] != DBNull.Value;
+            bool hasSeviye = Query(cs, "SELECT COL_LENGTH('dbo.ORT_PLAN','seviye');", 60)[0][0] != DBNull.Value;
+            if (!hasTipi && !hasSeviye) return;
+
+            // kod yapısı ifadeleri (LIKE yerine LEFT= ; koddaki _ % gibi joker tehlikesinden kaçınır)
+            const string sp = "(LEN(LTRIM(RTRIM(p.plankod)))-LEN(REPLACE(LTRIM(RTRIM(p.plankod)),N' ',N'')))";
+            const string child = "EXISTS (SELECT 1 FROM dbo.ORT_PLAN c WHERE LEN(LTRIM(RTRIM(c.plankod)))>LEN(LTRIM(RTRIM(p.plankod))) " +
+                                 "AND LEFT(LTRIM(RTRIM(c.plankod)),LEN(LTRIM(RTRIM(p.plankod)))+1)=LTRIM(RTRIM(p.plankod))+N' ')";
+            string Pred(string cat) => cat == "K" ? $"{sp}=0" : cat == "G" ? $"{sp}>=1 AND {child}" : $"{sp}>=1 AND NOT {child}";
+
+            int fixedTipi = 0, fixedSev = 0;
+
+            // 1) tipi: kategori (K/G/M) bazında çoğunluğa hizala
+            if (hasTipi)
+                foreach (var cat in new[] { "M", "G", "K" })
+                {
+                    try
+                    {
+                        string pred = Pred(cat);
+                        var r = Query(cs, $"SELECT p.tipi, COUNT_BIG(*) FROM dbo.ORT_PLAN p WHERE ({pred}) AND p.tipi IS NOT NULL GROUP BY p.tipi ORDER BY COUNT_BIG(*) DESC;", 180);
+                        if (r.Count == 0) continue;
+                        long total = 0; foreach (var x in r) total += Convert.ToInt64(x[1]);
+                        long top = Convert.ToInt64(r[0][1]);
+                        if (total == 0 || top * 100 < total * 80) continue;           // net tür alanı değil → atla
+                        long mode = Convert.ToInt64(r[0][0]);
+                        int before = Convert.ToInt32(Query(cs, $"SELECT COUNT(*) FROM dbo.ORT_PLAN p WHERE ({pred}) AND (p.tipi IS NULL OR p.tipi<>{mode});", 180)[0][0]);
+                        if (before == 0) continue;
+                        ExecSql(cs, $"DISABLE TRIGGER ALL ON dbo.ORT_PLAN; UPDATE p SET p.tipi={mode} FROM dbo.ORT_PLAN p WHERE ({pred}) AND (p.tipi IS NULL OR p.tipi<>{mode}); ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 300);
+                        fixedTipi += before;
+                    }
+                    catch (Exception ex) { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 60); } catch { } log("  tür(" + cat + ") atlandı: " + First(ex.Message)); }
+                }
+
+            // 2) seviye: boşluk sayısı (sp) bazında çoğunluğa hizala
+            if (hasSeviye)
+                try
+                {
+                    var sps = Query(cs, $"SELECT DISTINCT {sp} FROM dbo.ORT_PLAN p WHERE p.plankod IS NOT NULL AND LTRIM(RTRIM(p.plankod))<>N'' ORDER BY 1;", 120);
+                    foreach (var srow in sps)
+                    {
+                        int spv = Convert.ToInt32(srow[0]);
+                        var r = Query(cs, $"SELECT p.seviye, COUNT_BIG(*) FROM dbo.ORT_PLAN p WHERE {sp}={spv} AND p.seviye IS NOT NULL GROUP BY p.seviye ORDER BY COUNT_BIG(*) DESC;", 180);
+                        if (r.Count == 0) continue;
+                        long total = 0; foreach (var x in r) total += Convert.ToInt64(x[1]);
+                        long top = Convert.ToInt64(r[0][1]);
+                        if (total == 0 || top * 100 < total * 80) continue;
+                        long mode = Convert.ToInt64(r[0][0]);
+                        int before = Convert.ToInt32(Query(cs, $"SELECT COUNT(*) FROM dbo.ORT_PLAN p WHERE {sp}={spv} AND (p.seviye IS NULL OR p.seviye<>{mode});", 180)[0][0]);
+                        if (before == 0) continue;
+                        ExecSql(cs, $"DISABLE TRIGGER ALL ON dbo.ORT_PLAN; UPDATE p SET p.seviye={mode} FROM dbo.ORT_PLAN p WHERE {sp}={spv} AND (p.seviye IS NULL OR p.seviye<>{mode}); ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 300);
+                        fixedSev += before;
+                    }
+                }
+                catch (Exception ex) { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 60); } catch { } log("  seviye onarımı atlandı: " + First(ex.Message)); }
+
+            if (fixedTipi + fixedSev > 0) log($"Hesap türü onarımı: {fixedTipi} hesabın tipi (Kebir/Muavin/Grup) + {fixedSev} seviye, kod yapısındaki çoğunluğa göre düzeltildi.");
+            else log("Hesap türü: tüm hesaplar kod yapısıyla tutarlı (düzeltme gerekmedi).");
         }
 
         // ── Referans DB'yi müşterinin program sürümüne getir: eksik/eski fonksiyon-view-prosedür-trigger + eksik varsayılan değerler.
