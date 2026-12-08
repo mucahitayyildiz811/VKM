@@ -3351,8 +3351,13 @@ namespace VKM.App
                 string parent = kod.Contains(' ') ? kod.Substring(0, kod.LastIndexOf(' ')) : kod;
                 string kebir = kod.Length >= 3 ? kod.Substring(0, 3) : kod;
                 int lvl = kod.Count(ch => ch == ' ');
-                var tpl = Query(cs, $@"SELECT TOP 1 ID FROM dbo.ORT_PLAN WHERE plankod LIKE {S(parent + " %")} ORDER BY plankod DESC;", 60);
-                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 ID FROM dbo.ORT_PLAN WHERE plankod LIKE {S(kebir + "%")} ORDER BY ABS(LEN(plankod)-LEN(REPLACE(plankod,' ',''))-{lvl}), plankod DESC;", 60);
+                // ŞABLON MUAVIN (yaprak) OLMALI: altında başka hesap OLMAYAN bir hesabı klonla. Yoksa (ör. 623 altında
+                // yalnız 623 254 varsa) geri düşüp Kebir'i (623) şablon alır → yeni hesap Kebir'in seviye/tür alanlarını
+                // miras alır → Muavin olması gereken hesap Kebir görünür. Yaprak şart ekleyerek bunu önlüyoruz.
+                string leaf = " AND NOT EXISTS (SELECT 1 FROM dbo.ORT_PLAN c WHERE c.plankod LIKE t.plankod + N' %')";
+                var tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE t.plankod LIKE {S(parent + " %")}{leaf} ORDER BY t.plankod DESC;", 60);
+                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE t.plankod LIKE {S(kebir + "%")}{leaf} ORDER BY ABS(LEN(t.plankod)-LEN(REPLACE(t.plankod,' ',''))-{lvl}), t.plankod DESC;", 60);
+                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE 1=1{leaf} ORDER BY ABS(LEN(t.plankod)-LEN(REPLACE(t.plankod,' ',''))-{lvl}), t.ID;", 60);
                 if (tpl.Count == 0) tpl = Query(cs, "SELECT TOP 1 ID FROM dbo.ORT_PLAN ORDER BY ID;", 60);
                 if (tpl.Count == 0) break;
                 long tid = Convert.ToInt64(tpl[0][0]);
