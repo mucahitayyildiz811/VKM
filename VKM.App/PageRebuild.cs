@@ -3383,6 +3383,9 @@ namespace VKM.App
                     if (n.Equals("ID", StringComparison.OrdinalIgnoreCase)) sel.Add(id.ToString());
                     else if (n.Equals("plankod", StringComparison.OrdinalIgnoreCase)) sel.Add(S(kod));
                     else if (n.Equals("planadi", StringComparison.OrdinalIgnoreCase)) sel.Add(S(name));
+                    // Kısa Kodu / Entegre HK = plan kodu, Kısa Adı = plan adı (boş bırakılmasın; ORKA bu alanları kullanır)
+                    else if (n.Equals("kisakod", StringComparison.OrdinalIgnoreCase) || n.Equals("entplankod", StringComparison.OrdinalIgnoreCase)) sel.Add(S(kod));
+                    else if (n.Equals("kisaad", StringComparison.OrdinalIgnoreCase)) sel.Add(S(name));
                     else if (col.type == 36) sel.Add("NEWID()");
                     else if (col.type == 231 || col.type == 167 || col.type == 239 || col.type == 175 || col.type == 99 || col.type == 35) sel.Add(col.nul ? "NULL" : "N''");
                     else if ((col.type == 61 || col.type == 42) && Regex.IsMatch(n, "firstdate|editdate", RegexOptions.IgnoreCase)) sel.Add("GETDATE()");
@@ -3407,51 +3410,52 @@ namespace VKM.App
                 (named > 0 ? $" · {named} hesabın boş adı cari karttan dolduruldu" : "") + ".");
         }
 
-        // ── Hesap TÜRÜ (Kebir/Muavin/Grup) + seviye onarımı ───────────────────────────────────────────
-        // Kural (yalnız koddan): boşluk=0 → Kebir (640 çocuğu olmasa da Kebir); boşluk≥1 & altında hesap VAR
-        // → Grup; boşluk≥1 & yaprak (altında hesap YOK) → Muavin. Fişlerden sentezlenen hesaplar bir Kebir
-        // şablonundan klonlandığı için 'tipi'/'seviye' Kebir kalır → Muavin olması gereken alt hesap Kebir görünür.
-        // Kebir/Muavin'in SAYISAL değerini BİLMEDEN düzeltiriz: her hesabın tipini, aynı yapısal kategorideki
-        // ÇOĞUNLUĞUN değerine çekeriz. GÜVENLİK: yalnız kategorinin ≥%80'i tek değerde toplanmışsa (gerçek
-        // tür alanı) dokunuruz; aksi halde o kategoriyi atlar → kişisel/karma kolonları yanlışlıkla ezmeyiz.
+        // ── Hesap TÜRÜ (plantur) + seviye + boş kısa kod/ad/entegre HK onarımı ────────────────────────
+        // ORKA'nın KENDİ kodundan doğrulandı:  CASE plantur WHEN 4 'Kebir' WHEN 5 'Grup' WHEN 6 'Detay(Muavin)'.
+        // Tür alanı = 'plantur' (UI'daki "Tipi"; 'tipi' kolonu DEĞİL). Kural (yalnız koddan):
+        //   boşluk=0 → Kebir(4) [640 çocuğu olmasa da Kebir];  boşluk≥1 & altında hesap VAR → Grup(5);
+        //   boşluk≥1 & yaprak (altında hesap YOK) → Detay/Muavin(6).
+        // Fişlerden sentezlenen hesaplar bir Kebir(4) şablonundan klonlandığı için Muavin olması gereken alt
+        // hesaplar Kebir(4) kalmış. GÜVENLİK: yalnız zaten tip hesabı olanları (plantur IN 4,5,6) yeniden
+        // sınıflarız; başka plantur değerlerine (özel kayıtlar) dokunmayız.
+        // Ayrıca sentez metin alanlarını boş bırakmış: Kısa Kodu/Entegre HK = plan kodu, Kısa Adı = plan adı.
         static void FixAccountTypes(string db, Action<string> log)
         {
             string cs = Conn(db);
             if (Query(cs, "SELECT OBJECT_ID('dbo.ORT_PLAN');", 60)[0][0] == DBNull.Value) return;
-            bool hasTipi   = Query(cs, "SELECT COL_LENGTH('dbo.ORT_PLAN','tipi');",   60)[0][0] != DBNull.Value;
-            bool hasSeviye = Query(cs, "SELECT COL_LENGTH('dbo.ORT_PLAN','seviye');", 60)[0][0] != DBNull.Value;
-            if (!hasTipi && !hasSeviye) return;
+            bool Has(string col) { try { return Query(cs, $"SELECT COL_LENGTH('dbo.ORT_PLAN','{col}');", 60)[0][0] != DBNull.Value; } catch { return false; } }
+            bool hasPlantur = Has("plantur"), hasSeviye = Has("seviye"),
+                 hasKisakod = Has("kisakod"), hasKisaad = Has("kisaad"), hasEntplan = Has("entplankod");
 
             // kod yapısı ifadeleri (LIKE yerine LEFT= ; koddaki _ % gibi joker tehlikesinden kaçınır)
             const string sp = "(LEN(LTRIM(RTRIM(p.plankod)))-LEN(REPLACE(LTRIM(RTRIM(p.plankod)),N' ',N'')))";
             const string child = "EXISTS (SELECT 1 FROM dbo.ORT_PLAN c WHERE LEN(LTRIM(RTRIM(c.plankod)))>LEN(LTRIM(RTRIM(p.plankod))) " +
                                  "AND LEFT(LTRIM(RTRIM(c.plankod)),LEN(LTRIM(RTRIM(p.plankod)))+1)=LTRIM(RTRIM(p.plankod))+N' ')";
-            string Pred(string cat) => cat == "K" ? $"{sp}=0" : cat == "G" ? $"{sp}>=1 AND {child}" : $"{sp}>=1 AND NOT {child}";
+            int Cnt(string w) { try { return Convert.ToInt32(Query(cs, $"SELECT COUNT(*) FROM dbo.ORT_PLAN p WHERE {w};", 180)[0][0]); } catch { return 0; } }
 
-            int fixedTipi = 0, fixedSev = 0;
+            int fType = 0, fSev = 0, fFld = 0;
 
-            // 1) tipi: kategori (K/G/M) bazında çoğunluğa hizala
-            if (hasTipi)
-                foreach (var cat in new[] { "M", "G", "K" })
-                {
+            // 1) plantur: 4=Kebir / 5=Grup / 6=Detay(Muavin) — kod yapısına göre KESİN; yalnız IN (4,5,6) olanlar
+            if (hasPlantur)
+            {
+                string wK = $"{sp}=0 AND p.plantur IN (5,6)";                     // 3 haneli ama Kebir değil → Kebir
+                string wG = $"{sp}>=1 AND {child} AND p.plantur IN (4,6)";        // alt hesap, altında hesap var → Grup
+                string wM = $"{sp}>=1 AND NOT {child} AND p.plantur IN (4,5)";    // alt hesap, yaprak → Detay/Muavin
+                int cK = Cnt(wK), cG = Cnt(wG), cM = Cnt(wM);
+                if (cK + cG + cM > 0)
                     try
                     {
-                        string pred = Pred(cat);
-                        var r = Query(cs, $"SELECT p.tipi, COUNT_BIG(*) FROM dbo.ORT_PLAN p WHERE ({pred}) AND p.tipi IS NOT NULL GROUP BY p.tipi ORDER BY COUNT_BIG(*) DESC;", 180);
-                        if (r.Count == 0) continue;
-                        long total = 0; foreach (var x in r) total += Convert.ToInt64(x[1]);
-                        long top = Convert.ToInt64(r[0][1]);
-                        if (total == 0 || top * 100 < total * 80) continue;           // net tür alanı değil → atla
-                        long mode = Convert.ToInt64(r[0][0]);
-                        int before = Convert.ToInt32(Query(cs, $"SELECT COUNT(*) FROM dbo.ORT_PLAN p WHERE ({pred}) AND (p.tipi IS NULL OR p.tipi<>{mode});", 180)[0][0]);
-                        if (before == 0) continue;
-                        ExecSql(cs, $"DISABLE TRIGGER ALL ON dbo.ORT_PLAN; UPDATE p SET p.tipi={mode} FROM dbo.ORT_PLAN p WHERE ({pred}) AND (p.tipi IS NULL OR p.tipi<>{mode}); ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 300);
-                        fixedTipi += before;
+                        ExecSql(cs, "DISABLE TRIGGER ALL ON dbo.ORT_PLAN; " +
+                                    $"UPDATE p SET p.plantur=4 FROM dbo.ORT_PLAN p WHERE {wK}; " +
+                                    $"UPDATE p SET p.plantur=5 FROM dbo.ORT_PLAN p WHERE {wG}; " +
+                                    $"UPDATE p SET p.plantur=6 FROM dbo.ORT_PLAN p WHERE {wM}; " +
+                                    "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 300);
+                        fType = cK + cG + cM;
                     }
-                    catch (Exception ex) { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 60); } catch { } log("  tür(" + cat + ") atlandı: " + First(ex.Message)); }
-                }
+                    catch (Exception ex) { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 60); } catch { } log("  plantur onarımı atlandı: " + First(ex.Message)); }
+            }
 
-            // 2) seviye: boşluk sayısı (sp) bazında çoğunluğa hizala
+            // 2) seviye: boşluk sayısı (sp) bazında çoğunluğa hizala (değeri bilmeden; kategori ≥%80 net ise)
             if (hasSeviye)
                 try
                 {
@@ -3462,18 +3466,34 @@ namespace VKM.App
                         var r = Query(cs, $"SELECT p.seviye, COUNT_BIG(*) FROM dbo.ORT_PLAN p WHERE {sp}={spv} AND p.seviye IS NOT NULL GROUP BY p.seviye ORDER BY COUNT_BIG(*) DESC;", 180);
                         if (r.Count == 0) continue;
                         long total = 0; foreach (var x in r) total += Convert.ToInt64(x[1]);
-                        long top = Convert.ToInt64(r[0][1]);
-                        if (total == 0 || top * 100 < total * 80) continue;
+                        if (total == 0 || Convert.ToInt64(r[0][1]) * 100 < total * 80) continue;
                         long mode = Convert.ToInt64(r[0][0]);
-                        int before = Convert.ToInt32(Query(cs, $"SELECT COUNT(*) FROM dbo.ORT_PLAN p WHERE {sp}={spv} AND (p.seviye IS NULL OR p.seviye<>{mode});", 180)[0][0]);
+                        int before = Cnt($"{sp}={spv} AND (p.seviye IS NULL OR p.seviye<>{mode})");
                         if (before == 0) continue;
                         ExecSql(cs, $"DISABLE TRIGGER ALL ON dbo.ORT_PLAN; UPDATE p SET p.seviye={mode} FROM dbo.ORT_PLAN p WHERE {sp}={spv} AND (p.seviye IS NULL OR p.seviye<>{mode}); ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 300);
-                        fixedSev += before;
+                        fSev += before;
                     }
                 }
                 catch (Exception ex) { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 60); } catch { } log("  seviye onarımı atlandı: " + First(ex.Message)); }
 
-            if (fixedTipi + fixedSev > 0) log($"Hesap türü onarımı: {fixedTipi} hesabın tipi (Kebir/Muavin/Grup) + {fixedSev} seviye, kod yapısındaki çoğunluğa göre düzeltildi.");
+            // 3) boş Kısa Kodu / Entegre HK = plan kodu; boş Kısa Adı = plan adı (sentez boş bırakmış)
+            try
+            {
+                var upd = new List<(string sql, string what)>();
+                if (hasKisakod) upd.Add(($"UPDATE p SET p.kisakod=LTRIM(RTRIM(p.plankod)) FROM dbo.ORT_PLAN p WHERE LTRIM(ISNULL(p.kisakod,N''))=N'' AND p.plankod IS NOT NULL", "LTRIM(ISNULL(p.kisakod,N''))=N'' AND p.plankod IS NOT NULL"));
+                if (hasEntplan) upd.Add(($"UPDATE p SET p.entplankod=LTRIM(RTRIM(p.plankod)) FROM dbo.ORT_PLAN p WHERE LTRIM(ISNULL(p.entplankod,N''))=N'' AND p.plankod IS NOT NULL", "LTRIM(ISNULL(p.entplankod,N''))=N'' AND p.plankod IS NOT NULL"));
+                if (hasKisaad)  upd.Add(($"UPDATE p SET p.kisaad=p.planadi FROM dbo.ORT_PLAN p WHERE LTRIM(ISNULL(p.kisaad,N''))=N'' AND LTRIM(ISNULL(p.planadi,N''))<>N''", "LTRIM(ISNULL(p.kisaad,N''))=N'' AND LTRIM(ISNULL(p.planadi,N''))<>N''"));
+                foreach (var u in upd)
+                {
+                    int before = Cnt(u.what);
+                    if (before == 0) continue;
+                    ExecSql(cs, "DISABLE TRIGGER ALL ON dbo.ORT_PLAN; " + u.sql + "; ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 300);
+                    fFld += before;
+                }
+            }
+            catch (Exception ex) { try { ExecSql(cs, "ENABLE TRIGGER ALL ON dbo.ORT_PLAN;", 60); } catch { } log("  kısa kod/ad doldurma atlandı: " + First(ex.Message)); }
+
+            if (fType + fSev + fFld > 0) log($"Hesap türü onarımı: {fType} hesabın türü (Kebir/Grup/Muavin) kod yapısına göre düzeltildi, {fSev} seviye, {fFld} boş kısa kod/ad/entegre alanı dolduruldu.");
             else log("Hesap türü: tüm hesaplar kod yapısıyla tutarlı (düzeltme gerekmedi).");
         }
 
