@@ -3351,14 +3351,15 @@ namespace VKM.App
                 string parent = kod.Contains(' ') ? kod.Substring(0, kod.LastIndexOf(' ')) : kod;
                 string kebir = kod.Length >= 3 ? kod.Substring(0, 3) : kod;
                 int lvl = kod.Count(ch => ch == ' ');
-                // ŞABLON MUAVIN (yaprak) OLMALI: altında başka hesap OLMAYAN bir hesabı klonla. Yoksa (ör. 623 altında
-                // yalnız 623 254 varsa) geri düşüp Kebir'i (623) şablon alır → yeni hesap Kebir'in seviye/tür alanlarını
-                // miras alır → Muavin olması gereken hesap Kebir görünür. Yaprak şart ekleyerek bunu önlüyoruz.
-                string leaf = " AND NOT EXISTS (SELECT 1 FROM dbo.ORT_PLAN c WHERE c.plankod LIKE t.plankod + N' %')";
-                var tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE t.plankod LIKE {S(parent + " %")}{leaf} ORDER BY t.plankod DESC;", 60);
-                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE t.plankod LIKE {S(kebir + "%")}{leaf} ORDER BY ABS(LEN(t.plankod)-LEN(REPLACE(t.plankod,' ',''))-{lvl}), t.plankod DESC;", 60);
-                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE 1=1{leaf} ORDER BY ABS(LEN(t.plankod)-LEN(REPLACE(t.plankod,' ',''))-{lvl}), t.ID;", 60);
-                if (tpl.Count == 0) tpl = Query(cs, "SELECT TOP 1 ID FROM dbo.ORT_PLAN ORDER BY ID;", 60);
+                // ŞABLON AYNI SEVİYEDE OLMALI: Kebir/Muavin, kodun seviyesine (boşluk sayısı) göre belirlenir.
+                // 3 haneli boşluksuz = Kebir (640 çocuğu olmasa da Kebir); boşluklu alt kod = Muavin (623 254).
+                // Yeni hesapla AYNI boşluk sayısına sahip bir hesabı şablon alırsak seviye/tür alanları doğru gelir.
+                // (Eski hata: aynı seviyede kardeş yoksa Kebir'i (623) klonluyordu → alt hesap Kebir görünüyordu.)
+                string sameLvl = $" AND LEN(t.plankod)-LEN(REPLACE(t.plankod,N' ',N''))={lvl}";
+                var tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE t.plankod LIKE {S(parent + " %")}{sameLvl} ORDER BY t.plankod DESC;", 60);
+                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE t.plankod LIKE {S(kebir + "%")}{sameLvl} ORDER BY t.plankod DESC;", 60);
+                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t WHERE 1=1{sameLvl} ORDER BY t.ID;", 60);
+                if (tpl.Count == 0) tpl = Query(cs, $@"SELECT TOP 1 t.ID FROM dbo.ORT_PLAN t ORDER BY ABS(LEN(t.plankod)-LEN(REPLACE(t.plankod,N' ',N''))-{lvl}), t.ID;", 60);
                 if (tpl.Count == 0) break;
                 long tid = Convert.ToInt64(tpl[0][0]);
                 long FreeId(long? want) =>
