@@ -120,7 +120,11 @@
                      VerticalScrollBarVisibility="Auto"/>
         </Border>
 
-        <ProgressBar x:Name="Busy" Grid.Row="7" Height="5" IsIndeterminate="False" Visibility="Collapsed"
-                     Background="{DynamicResource BrPanel}" Foreground="{DynamicResource BrPurple}" BorderThickness="0" Margin="0,10,0,0"/>
+        <StackPanel Grid.Row="7" Margin="0,10,0,0">
+            <TextBlock x:Name="ProgText" Text="" FontSize="11.5" FontWeight="SemiBold" Margin="2,0,0,3"
+                       Foreground="{DynamicResource BrPurple}" Visibility="Collapsed"/>
+            <ProgressBar x:Name="Busy" Height="5" IsIndeterminate="False" Minimum="0" Maximum="100" Visibility="Collapsed"
+                         Background="{DynamicResource BrPanel}" Foreground="{DynamicResource BrPurple}" BorderThickness="0"/>
+        </StackPanel>
     </Grid>
 </UserControl>

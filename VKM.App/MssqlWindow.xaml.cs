@@ -579,9 +579,69 @@ namespace VKM.App
         private void SetBusy(bool on)
         {
             Busy.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            Busy.IsIndeterminate = on;
+            Busy.IsIndeterminate = false;
+            ProgText.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (on) { _progStart = DateTime.Now; _progPct = 0; _progDoneTables = 0; _progTotalTables = 0; _progLabel = "Başlatılıyor…"; Busy.Value = 0; ProgText.Text = "Başlatılıyor…"; }
             RecoverBtn.IsEnabled = !on && _localDbOk && _files.Count > 0;
             PickBtn.IsEnabled = !on; FolderBtn.IsEnabled = !on; CheckBtn.IsEnabled = !on; RefBtn.IsEnabled = !on; RefClearBtn.IsEnabled = !on; GhostChk.IsEnabled = !on; TargetBox.IsEnabled = !on; HexBtn.IsEnabled = !on; TeshisBtn.IsEnabled = !on;
+        }
+
+        // ── İlerleme göstergesi: log satırlarından faz/adım + yaklaşık % türetir (kurtarma mantığına dokunmaz) ──
+        DateTime _progStart; double _progPct; int _progDoneTables, _progTotalTables; string _progLabel = "";
+        // (marker, etiket, taban %) — satır eşleşince çubuk o yüzdeye çekilir. Tablolar fazı done/total ile 12→65 arası doldurulur.
+        static readonly (string key, string label, double pct)[] _progSteps =
+        {
+            ("geri yükleniyor",                 "Yedek geri yükleniyor",        5),
+            ("İÇERİKTEN KURTARMA başlıyor",     "Sayfalar taranıyor",           8),
+            ("sayfalar taranıyor",              "Sayfalar taranıyor",           9),
+            ("kullanıcı tablosu",               "Tablolar yazılıyor",          12),
+            ("TOPLAM:",                         "Çıkarma bitti",               66),
+            ("YIL VERİSİNDEN TAMAMLAMA",        "Referanstan tamamlanıyor",    72),
+            ("REFERANSTAN HESAP",               "Referanstan tamamlanıyor",    72),
+            ("Yardımcı veri:",                  "Referanstan tamamlanıyor",    74),
+            ("Program nesneleri",               "Program nesneleri kuruluyor", 82),
+            ("Hesap türü onarımı",              "Plan / tür onarımı",          88),
+            ("Fiş Bütünleme",                   "Fiş bütünleme",               90),
+            ("DBCC CHECKDB",                    "Tutarlılık kontrolü",         92),
+            ("Tutarlılık kontrolü",             "Tutarlılık kontrolü",         92),
+            ("yedekleniyor",                    "📀 .bak yazılıyor (son adım)", 95),
+            ("yedek yazılıyor",                 "📀 .bak yazılıyor (son adım)", 95),
+            ("Doğrulanıyor",                    ".bak doğrulanıyor",           98),
+            ("HAZIR",                           "Bitti",                      100),
+            ("BİTTİ",                           "Bitti",                      100),
+        };
+
+        private void UpdateProg(string line)
+        {
+            // tablo yazım fazında ✓ satırlarını say → 12..65 arası ilerlet
+            if (_progPct >= 12 && _progPct < 66 && line.TrimStart().StartsWith("✓"))
+            {
+                _progDoneTables++;
+                int tot = _progTotalTables > 0 ? _progTotalTables : 90;
+                _progPct = Math.Min(65, 12 + 53.0 * Math.Min(1.0, (double)_progDoneTables / tot));
+                _progLabel = $"Tablolar yazılıyor ({_progDoneTables}{(_progTotalTables > 0 ? "/" + _progTotalTables : "")})";
+                RenderProg(); return;
+            }
+            // "62 tanesinde veri" → tablo-with-data toplamı (denominatör)
+            var mt = System.Text.RegularExpressions.Regex.Match(line, @"(\d+)\s+tanesinde veri");
+            if (mt.Success) int.TryParse(mt.Groups[1].Value, out _progTotalTables);
+
+            foreach (var s in _progSteps)
+                if (line.Contains(s.key)) { if (s.pct >= _progPct) { _progPct = s.pct; _progLabel = s.label; } RenderProg(); return; }
+        }
+
+        private void RenderProg()
+        {
+            Busy.Value = _progPct;
+            double mins = (DateTime.Now - _progStart).TotalMinutes;
+            string geçen = mins < 1 ? $"{(DateTime.Now - _progStart).TotalSeconds:0} sn" : $"{mins:0.#} dk";
+            string kalan = "";
+            if (_progPct >= 8 && _progPct < 99 && mins > 0.3)
+            {
+                double rem = mins * (100 - _progPct) / _progPct;
+                kalan = rem < 1 ? "  ·  ~1 dk'dan az" : $"  ·  ~{rem:0} dk kaldı";
+            }
+            ProgText.Text = $"%{_progPct:0}  ·  {_progLabel}  ·  geçen {geçen}{kalan}";
         }
 
         private void Log(string line)
@@ -593,6 +653,7 @@ namespace VKM.App
             if (LogText.Text.Length > 1_500_000) LogText.Text = "… (eski satırlar kısaltıldı — her dosyanın tam logu _rapor.txt içinde)\n" + LogText.Text.Substring(LogText.Text.Length - 1_000_000);
             LogText.AppendText((LogText.Text.Length > 0 ? "\n" : "") + line);
             LogText.ScrollToEnd();
+            try { if (ProgText.Visibility == Visibility.Visible) UpdateProg(line); } catch { }
         }
 
         // Veri dosyası ↔ referans: adlardaki rakamlar atılıp karşılaştırılır (ORKA_0001_2026 ~ ORKA_9999_2150, ORKARESIMLER ~ ORKARESIMLER_2150)
