@@ -2126,6 +2126,12 @@ namespace VKM.App
                 string finalDb = db;
                 if (rf == null)
                 {
+                    // Referanssız kurtarma: müşterinin KENDİ fonksiyon/view/prosedür/trigger'larını dosyanın
+                    // kendi kataloğundan (sysobjvalues) çıktı DB'ye uygula. Eskiden bu çağrı yalnızca referans
+                    // yolunda vardı; referanssız çıktıda program nesneleri hiç kurulmuyordu → Orka'da silme/transfer
+                    // gibi işlemler sessizce çöküyor ("boş ekran, Evet/Hayır sonuçsuz"), Demirbaş/Büro Yönetimi gibi
+                    // modüller boş görünüyordu (modül verisini bir prosedürle çeker). Şifreli kalan metinler pool'dan tamamlanır.
+                    try { SyncModules(finalDb, c, pool, log); } catch (Exception ex) { log("Program nesneleri eşitlenemedi: " + First(ex.Message)); }
                     try { ExportOrphanLobs(c, Path.GetDirectoryName(outBak) ?? ".", Path.GetFileNameWithoutExtension(outBak), pool, log, cs, created, recovered); }
                     catch (Exception ex) { log("Sahipsiz LOB çıkarımı atlandı: " + First(ex.Message)); }
                 }
