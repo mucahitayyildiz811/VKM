@@ -1422,11 +1422,15 @@ namespace VKM.App
                 var hYev = new[] { "R. Yev. No", "Fiş Tarihi", "Fiş Tipi", "Fiş No", "Fiş Açıklaması", "Hesap Kodu", "Hesap Adı", "Belge Tipi", "Belge Tarihi", "S. No", "Belge No", "Açıklama", "Tutar", "Borç Tutar", "Alacak Tutar" };
                 var hMiz = new[] { "Hesap Kodu", "Hesap Adı", "Borç Toplam", "Alacak Toplam", "Bakiye" };
                 var hPln = new[] { "Hesap Kodu", "Hesap Adı" };
+                // GENEL EKSİKLİK RAPORU sayfaları (müşavirin tamamlayacağı her şey)
+                List<(string name, string[] head, List<object[]> rows)> gaps;
+                try { gaps = BuildGaps(cs, log); } catch (Exception ex) { gaps = new(); log("Eksik rapor atlandı: " + First(ex.Message)); }
                 using (var wb = new ClosedXML.Excel.XLWorkbook())
                 {
                     WriteYevmiyeSheetOrka(wb, hYev, yev);
                     WriteSheet(wb, "Mizan", hMiz, miz);
                     WriteSheet(wb, "Hesap Planı", hPln, pln);
+                    foreach (var g in gaps) WriteSheet(wb, g.name, g.head, g.rows);
                     wb.SaveAs(outXlsx);
                 }
                 // CSV de üret (UTF-8 BOM + noktalı virgül; Türkçe Excel uyumlu)
@@ -1435,7 +1439,8 @@ namespace VKM.App
                 WriteCsv(Path.Combine(xdir, bn + "_Yevmiye.csv"), hYev, yev);
                 WriteCsv(Path.Combine(xdir, bn + "_Mizan.csv"), hMiz, miz);
                 WriteCsv(Path.Combine(xdir, bn + "_HesapPlani.csv"), hPln, pln);
-                log($"✓✓ Excel + CSV yazıldı: {Path.GetFileName(outXlsx)} (+3 CSV)  ·  {fisSayisi:N0} fiş · {yev.Count:N0} satır · Mizan {miz.Count:N0} hesap · Plan {pln.Count:N0} hesap");
+                foreach (var g in gaps) WriteCsv(Path.Combine(xdir, bn + "_Eksik_" + g.name.Replace(" ", "") + ".csv"), g.head, g.rows);
+                log($"✓✓ Excel + CSV yazıldı: {Path.GetFileName(outXlsx)}  ·  {fisSayisi:N0} fiş · {yev.Count:N0} satır · Mizan {miz.Count:N0} · Plan {pln.Count:N0}  ·  + {gaps.Count} eksiklik sayfası (Özet/Hatalı Fişler/Eksik Alanlı Satırlar/Adsız Hesaplar/Tablo Durumu)");
                 return true;
             }
             catch (Exception ex) { err = First(ex.Message); log("✗ Excel aktarım hatası: " + err); return false; }
@@ -1468,6 +1473,156 @@ namespace VKM.App
                 if (IsMoneyHeader(headers[c])) ws.Column(c + 1).Style.NumberFormat.Format = "#,##0.00";
             try { ws.SheetView.FreezeRows(1); ws.Columns().AdjustToContents(); } catch { }
         }
+
+        // ── GENEL EKSİKLİK RAPORU: müşavirin kaynak belgeden (e-fatura/e-defter) tamamlayacağı her şeyi listeler ──
+        // Hiçbir şey uydurulmaz: sadece BOŞ/eksik olanları gösterir. Sayfalar: Özet · Hatalı Fişler · Eksik Alanlı
+        // Satırlar · Adsız Hesaplar · Tablo Durumu.
+        static List<(string name, string[] head, List<object[]> rows)> BuildGaps(string cs, Action<string> log)
+        {
+            var outp = new List<(string, string[], List<object[]>)>();
+            bool T(string t) { try { return Query(cs, $"SELECT OBJECT_ID('dbo.{t}');", 60)[0][0] != DBNull.Value; } catch { return false; } }
+            bool Col(string t, string c) { try { return Query(cs, $"SELECT COL_LENGTH('dbo.{t}',N'{c}');", 60)[0][0] != DBNull.Value; } catch { return false; } }
+            long Sc(string q) { try { var v = Query(cs, q, 600)[0][0]; return v == DBNull.Value ? 0 : Convert.ToInt64(v); } catch { return 0; } }
+            double D(object o) => o == null || o == DBNull.Value ? 0 : Convert.ToDouble(o);
+            long I(object o) => o == null || o == DBNull.Value ? 0 : Convert.ToInt64(o);
+
+            bool hasFB = T("ORT_FISBASLIK"), hasFS = T("ORT_FISSATIR"), hasPlan = T("ORT_PLAN");
+            int dengesiz = 0, satirsiz = 0, eksikSatir = 0, adsiz = 0, bosTablo = 0;
+            string fistipi = hasFB ? PickColVal(cs, "ORT_FISBASLIK", "b", "fistipi") : "NULL";
+
+            // 1) HATALI FİŞLER: satırsız veya borç≠alacak
+            if (hasFB && hasFS)
+            {
+                var hdr = new[] { "Fiş No", "Fiş Tarihi", "Fiş Tipi", "Fiş Açıklaması", "Satır", "Borç", "Alacak", "Fark", "Sorun" };
+                var rows = new List<object[]>();
+                try
+                {
+                    var q = Query(cs, $@"SELECT b.fisno, b.fistarihi, {fistipi} tip, b.fisaciklama,
+                        (SELECT COUNT(*) FROM dbo.ORT_FISSATIR s WHERE s.IDFisbaslik=b.ID) satir,
+                        (SELECT ISNULL(SUM(ISNULL(s.tlborctutar,0)),0) FROM dbo.ORT_FISSATIR s WHERE s.IDFisbaslik=b.ID) borc,
+                        (SELECT ISNULL(SUM(ISNULL(s.tlalactutar,0)),0) FROM dbo.ORT_FISSATIR s WHERE s.IDFisbaslik=b.ID) alacak
+                        FROM dbo.ORT_FISBASLIK b ORDER BY b.fistarihi, b.fisno;", 1800);
+                    foreach (var r in q)
+                    {
+                        long sat = I(r[4]); double bo = D(r[5]), al = D(r[6]), fark = Math.Round(bo - al, 2);
+                        string sorun = sat == 0 ? "SATIRSIZ (fiş var, satırı yok)" : Math.Abs(fark) > 0.01 ? "DENGESİZ (borç≠alacak)" : "";
+                        if (sorun == "") continue;
+                        if (sat == 0) satirsiz++; else dengesiz++;
+                        rows.Add(new object[] { r[0], r[1], r[2], r[3], sat, bo, al, fark, sorun });
+                    }
+                }
+                catch (Exception ex) { log("  Hatalı fişler sorgusu atlandı: " + First(ex.Message)); }
+                outp.Add(("Hatalı Fişler", hdr, rows));
+            }
+
+            // 2) EKSİK ALANLI SATIRLAR: araç/karşı hesap, o hesabın BAŞKA satırlarında dolu olduğu halde bu satırda boş
+            if (hasFB && hasFS)
+            {
+                bool cArac = Col("ORT_FISSATIR", "aracplakasi"), cAracK = Col("ORT_FISSATIR", "aracikodu"), cKarsi = Col("ORT_FISSATIR", "karsihesapkodu");
+                string AracEmpty(string a) => cArac ? $"LTRIM(ISNULL(CAST({a}.aracplakasi AS nvarchar(100)),N''))=N''"
+                                            : cAracK ? $"LTRIM(ISNULL(CAST({a}.aracikodu AS nvarchar(100)),N'')) IN (N'',N'0')" : "1=1";
+                string KarsiEmpty(string a) => $"LTRIM(ISNULL(CAST({a}.karsihesapkodu AS nvarchar(100)),N'')) IN (N'',N'0')";
+                var clauses = new List<string>();
+                if (cArac || cAracK) clauses.Add($"CASE WHEN {AracEmpty("s")} AND EXISTS(SELECT 1 FROM dbo.ORT_FISSATIR a WHERE a.hesapkodu=s.hesapkodu AND NOT({AracEmpty("a")})) THEN N'araç; ' ELSE N'' END");
+                if (cKarsi) clauses.Add($"CASE WHEN {KarsiEmpty("s")} AND EXISTS(SELECT 1 FROM dbo.ORT_FISSATIR a WHERE a.hesapkodu=s.hesapkodu AND NOT({KarsiEmpty("a")})) THEN N'karşı hesap; ' ELSE N'' END");
+                if (clauses.Count > 0)
+                {
+                    string eksikExpr = "LTRIM(RTRIM(" + string.Join(" + ", clauses) + "))";
+                    var hdr = new[] { "Fiş No", "Fiş Tarihi", "Hesap Kodu", "Hesap Adı", "Borç", "Alacak", "Eksik Alan(lar)" };
+                    var rows = new List<object[]>();
+                    try
+                    {
+                        var q = Query(cs, $@"SELECT * FROM (
+                            SELECT b.fisno, b.fistarihi, s.hesapkodu,
+                              (SELECT TOP 1 p.planadi FROM dbo.ORT_PLAN p WHERE LTRIM(RTRIM(p.plankod))=LTRIM(RTRIM(s.hesapkodu)) ORDER BY p.ID) ad,
+                              s.tlborctutar, s.tlalactutar, {eksikExpr} eksik
+                            FROM dbo.ORT_FISSATIR s JOIN dbo.ORT_FISBASLIK b ON b.ID=s.IDFisbaslik
+                            WHERE LTRIM(ISNULL(s.hesapkodu,N''))<>N'' ) q
+                          WHERE q.eksik <> N'' ORDER BY q.fistarihi, q.fisno;", 1800);
+                        foreach (var r in q) rows.Add(new object[] { r[0], r[1], r[2], r[3], r[4], r[5], r[6] });
+                        eksikSatir = rows.Count;
+                    }
+                    catch (Exception ex) { log("  Eksik alanlı satır sorgusu atlandı: " + First(ex.Message)); }
+                    outp.Add(("Eksik Alanlı Satırlar", hdr, rows));
+                }
+            }
+
+            // 3) ADSIZ / PLACEHOLDER HESAPLAR
+            if (hasPlan)
+            {
+                var hdr = new[] { "Hesap Kodu", "Mevcut Ad (eksik)" };
+                var rows = new List<object[]>();
+                try
+                {
+                    foreach (var r in Query(cs, @"SELECT LTRIM(RTRIM(plankod)), ISNULL(planadi,N'') FROM dbo.ORT_PLAN
+                        WHERE LTRIM(ISNULL(planadi,N''))=N'' OR planadi LIKE N'%kurtarıl%' OR planadi LIKE N'%KURTARIL%'
+                        ORDER BY plankod;", 600)) rows.Add(new object[] { r[0], r[1] });
+                    adsiz = rows.Count;
+                }
+                catch (Exception ex) { log("  Adsız hesap sorgusu atlandı: " + First(ex.Message)); }
+                outp.Add(("Adsız Hesaplar", hdr, rows));
+            }
+
+            // 4) TABLO DURUMU: her tablonun satır sayısı (0 satır = BOŞ, veri gelmemiş)
+            {
+                var hdr = new[] { "Tablo", "Satır Sayısı", "Durum" };
+                var rows = new List<object[]>();
+                try
+                {
+                    foreach (var r in Query(cs, @"SELECT t.name, SUM(CASE WHEN p.index_id IN (0,1) THEN p.rows ELSE 0 END) r
+                        FROM sys.tables t JOIN sys.partitions p ON p.object_id=t.object_id
+                        GROUP BY t.name ORDER BY t.name;", 300))
+                    {
+                        long n = I(r[1]); if (n == 0) bosTablo++;
+                        rows.Add(new object[] { r[0], n, n == 0 ? "BOŞ (veri gelmemiş)" : "" });
+                    }
+                }
+                catch (Exception ex) { log("  Tablo durumu sorgusu atlandı: " + First(ex.Message)); }
+                outp.Add(("Tablo Durumu", hdr, rows));
+            }
+
+            // 5) ÖZET (en başa) — sayımlar + eksik aylar
+            {
+                var rows = new List<object[]>();
+                long tFis = hasFB ? Sc("SELECT COUNT(*) FROM dbo.ORT_FISBASLIK;") : 0;
+                long tSat = hasFS ? Sc("SELECT COUNT(*) FROM dbo.ORT_FISSATIR;") : 0;
+                long tPlan = hasPlan ? Sc("SELECT COUNT(*) FROM dbo.ORT_PLAN;") : 0;
+                rows.Add(new object[] { "Toplam fiş", tFis });
+                rows.Add(new object[] { "Toplam fiş satırı", tSat });
+                rows.Add(new object[] { "Satırsız fiş (fiş var, satırı yok)", satirsiz });
+                rows.Add(new object[] { "Dengesiz fiş (borç≠alacak)", dengesiz });
+                rows.Add(new object[] { "Eksik alanlı satır (araç/karşı hesap boş)", eksikSatir });
+                rows.Add(new object[] { "Toplam hesap", tPlan });
+                rows.Add(new object[] { "Adsız / placeholder hesap", adsiz });
+                rows.Add(new object[] { "Boş tablo (veri gelmemiş)", bosTablo });
+                // eksik aylar
+                if (hasFB)
+                    try
+                    {
+                        var ms = Query(cs, "SELECT DISTINCT YEAR(fistarihi)*100+MONTH(fistarihi) FROM dbo.ORT_FISBASLIK WHERE fistarihi IS NOT NULL ORDER BY 1;", 300)
+                                 .Select(r => (int)I(r[0])).Where(x => x > 190000).ToList();
+                        if (ms.Count > 0)
+                        {
+                            int mn = ms.Min(), mx = ms.Max(); var have = new HashSet<int>(ms); var miss = new List<string>();
+                            for (int y = mn / 100, m = mn % 100; y * 100 + m <= mx;)
+                            { int key = y * 100 + m; if (!have.Contains(key)) miss.Add($"{m:00}/{y}"); if (++m > 12) { m = 1; y++; } }
+                            rows.Add(new object[] { "Fiş ayları", $"{mn % 100:00}/{mn / 100} – {mx % 100:00}/{mx / 100}" });
+                            rows.Add(new object[] { "EKSİK AY", miss.Count == 0 ? "yok" : string.Join(", ", miss) });
+                        }
+                    }
+                    catch { }
+                rows.Add(new object[] { "", "" });
+                rows.Add(new object[] { "NOT", "Bu rapordaki eksikler şifreli sayfada kaybolmuş; uydurulmadı. Kaynak belgeden (e-fatura/e-defter) tamamlanır." });
+                outp.Insert(0, ("Özet", new[] { "Ölçüt", "Değer" }, rows));
+            }
+
+            log($"Eksik rapor: {satirsiz} satırsız + {dengesiz} dengesiz fiş · {eksikSatir} eksik alanlı satır · {adsiz} adsız hesap · {bosTablo} boş tablo.");
+            return outp;
+        }
+
+        // PickCol gibi ama fistipi için metin ifadesi (sadece var/yok kontrolü); yoksa NULL
+        static string PickColVal(string cs, string table, string alias, string col)
+        { try { return Query(cs, $"SELECT COL_LENGTH('dbo.{table}',N'{col}');", 60)[0][0] != DBNull.Value ? alias + "." + col : "NULL"; } catch { return "NULL"; } }
 
         // Yevmiyeyi FİŞ FİŞ yazar: her fişin satırları + altında 'Fiş Toplamı' (borç/alacak) + boş ayırıcı satır. Dengesizse alacak kırmızı.
         static void WriteYevmiyeSheet(ClosedXML.Excel.XLWorkbook wb, string[] headers, List<object[]> disp)
@@ -1729,6 +1884,14 @@ namespace VKM.App
                         if (!string.IsNullOrWhiteSpace(cc)) { dbColl = cc!.Trim(); log($"Kurtarılan DB collation = referanstan alındı: {dbColl} (program ile uyum için)"); }
                     }
                     catch (Exception ex) { log("Referans collation okunamadı, varsayılan kullanılacak: " + First(ex.Message)); }
+                // Ad-eşleşen referans yoksa (fidye yazılımı dosya adını değiştirmiş olabilir → "referanssız"):
+                // katalog ORKA ise program standardı Turkish_CS_AS_WS kullan. Yoksa 2024'ten gelen program
+                // nesneleri (CS_AS_WS) ile içerikten kurulan CI_AS tablolar çakışır → ORKA 'collation conflict'.
+                if (dbColl.Equals("Turkish_CI_AS", StringComparison.OrdinalIgnoreCase)
+                    && c.Tables.Any(t => t.Name.StartsWith("ORT_FIS", StringComparison.OrdinalIgnoreCase)
+                                      || t.Name.Equals("ORT_PLAN", StringComparison.OrdinalIgnoreCase)
+                                      || t.Name.Equals("ORT_MUHTABLOSAT", StringComparison.OrdinalIgnoreCase)))
+                { dbColl = "Turkish_CS_AS_WS"; log($"Katalog ORKA tanındı → DB collation = {dbColl} (program standardı; ad-eşleşen referans yoktu)."); }
                 ExecSql(cs0, $"CREATE DATABASE [{db}] ON (NAME='{db}_dat', FILENAME=N'{Esc(Path.Combine(work, db + ".mdf"))}') " +
                               $"LOG ON (NAME='{db}_log', FILENAME=N'{Esc(Path.Combine(work, db + "_log.ldf"))}') COLLATE {dbColl};", 300);
                 dbCreated = true;
